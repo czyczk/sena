@@ -33,7 +33,7 @@ fn main() {
     let blocks = std::mem::take(&mut indexed.blocks);
     let read_at = Box::new(move |pos: u64, len: usize| sena_dec::demux::mem_read_at(&bytes, pos, len));
     let store = BlockStore::Lazy {
-            blocks, read_at, window: (0, Vec::new()) };
+            blocks, read_at, window: sena_dec::demux::ReadWindow::new() };
     let mut dec = StreamingDecoder::open_indexed(indexed, store).unwrap();
     if pread > 0 {
         let mut scratch = vec![0.0f32; pread as usize * 2];

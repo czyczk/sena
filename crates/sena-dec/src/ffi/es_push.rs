@@ -187,7 +187,7 @@ fn shadow_store(
     Ok(crate::es::BlockStore::Lazy {
         blocks,
         read_at: Box::new(read_at),
-        window: (0, Vec::new()),
+        window: crate::demux::ReadWindow::new(),
     })
 }
 

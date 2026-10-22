@@ -3,7 +3,7 @@
 use crate::ebml;
 use sena_core::es;
 
-pub const TIMECODE_SCALE: u64 = 1_000_000; // 1 ms ticks
+pub const TIMECODE_SCALE: u64 = sena_core::TIMECODE_SCALE_NS; // 1 ms ticks
 
 /// One composite ES block (see sena_core::es) with its playable-timeline
 /// timestamp.

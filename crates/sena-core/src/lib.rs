@@ -1,9 +1,12 @@
 //! Sena shared constants: profiles, pads, delays, accounting.
 
 pub mod es;
+pub mod pcm;
 
 pub const SAMPLE_RATE: u32 = 48000;
 pub const LF_RATE: u32 = 16000;
+/// Matroska TimestampScale used by Sena: 1 ms ticks, in nanoseconds.
+pub const TIMECODE_SCALE_NS: u64 = 1_000_000;
 pub const PRE_GAIN: f64 = 0.631; // -4 dB
 pub const FIR_TRANSITION_RATIO: f64 = 0.2;
 

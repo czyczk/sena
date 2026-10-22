@@ -87,24 +87,13 @@ pub fn encode_wav(
 ) -> Result<Vec<u8>, String> {
     let mut body = encode_body(pcm, format, dither)?;
     let data_len = u32::try_from(body.len()).map_err(|_| "audio too large for RIFF".to_string())?;
-    let (format_tag, bits) = match format {
-        SampleFormat::F32 => (3u16, 32u16),
-        _ => (1u16, if matches!(format, SampleFormat::S24) { 24 } else { 16 }),
+    let bits = match format {
+        SampleFormat::F32 => 32u16,
+        SampleFormat::S24 => 24,
+        SampleFormat::S16 => 16,
     };
-    let mut out = Vec::with_capacity(44 + body.len());
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_len).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&format_tag.to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    let bytes_per = bits / 8;
-    out.extend_from_slice(&(sample_rate * u32::from(bytes_per) * 2).to_le_bytes());
-    out.extend_from_slice(&(2u16 * bytes_per).to_le_bytes());
-    out.extend_from_slice(&bits.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_len.to_le_bytes());
+    let mut out = Vec::with_capacity(sena_core::pcm::WAV_HEADER_LEN + body.len());
+    sena_core::pcm::write_wav_header(&mut out, sample_rate, 2, bits, data_len);
     out.append(&mut body);
     Ok(out)
 }

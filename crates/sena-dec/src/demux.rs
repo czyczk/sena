@@ -25,7 +25,7 @@ const TAG_STRING_ID: &[u8] = &[0x44, 0x87];
 const CLUSTER_TIMESTAMP_ID: &[u8] = &[0xE7];
 const SIMPLE_BLOCK_ID: &[u8] = &[0xA3];
 pub(crate) const ATTACHMENTS_ID: &[u8] = &[0x19, 0x41, 0xA4, 0x69];
-const TIMECODE_SCALE_NS: u64 = 1_000_000;
+use sena_core::TIMECODE_SCALE_NS;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Elem {
@@ -621,32 +621,70 @@ pub struct IndexedFile {
     pub segment_size_len: usize,
 }
 
-struct Window<'a, R: FnMut(u64, usize) -> Result<Vec<u8>, String>> {
-    read_at: &'a mut R,
+/// Sliding read-ahead cache over positioned reads, shared by the EBML
+/// index scan and the lazy block store (both walk data in file order).
+pub struct ReadWindow {
     base: u64,
     buf: Vec<u8>,
 }
 
-impl<R: FnMut(u64, usize) -> Result<Vec<u8>, String>> Window<'_, R> {
-    /// Read `len` bytes at absolute `pos`. Small reads come from a sliding
-    /// window; a refill starts at `pos`, so skipped payload bytes between
-    /// headers are never read. Reads larger than the window go direct.
-    fn get(&mut self, pos: u64, len: usize) -> Result<Vec<u8>, String> {
-        if len > INDEX_WINDOW {
-            return (self.read_at)(pos, len);
+impl Default for ReadWindow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReadWindow {
+    pub fn new() -> Self {
+        Self {
+            base: 0,
+            buf: Vec::new(),
         }
+    }
+
+    /// Return `len` bytes at absolute `pos`, refilling the cache through
+    /// `read_at` when the range is not covered. A refill starts at `pos`
+    /// (skipped payload bytes between headers are never read) and reads at
+    /// least `fetch` bytes. Returns `None` when the source is shorter than
+    /// the requested range.
+    pub(crate) fn get(
+        &mut self,
+        read_at: &mut impl FnMut(u64, usize) -> Result<Vec<u8>, String>,
+        pos: u64,
+        len: usize,
+        fetch: usize,
+    ) -> Result<Option<&[u8]>, String> {
         let end = pos
             .checked_add(len as u64)
             .ok_or("element range overflow")?;
         if pos < self.base || end > self.base + self.buf.len() as u64 {
-            self.buf = (self.read_at)(pos, INDEX_WINDOW)?;
+            self.buf = read_at(pos, fetch.max(len))?;
             self.base = pos;
             if end > self.base + self.buf.len() as u64 {
-                return Err("truncated EBML: unexpected end of file".into());
+                return Ok(None);
             }
         }
         let off = (pos - self.base) as usize;
-        Ok(self.buf[off..off + len].to_vec())
+        Ok(Some(&self.buf[off..off + len]))
+    }
+}
+
+struct Window<'a, R: FnMut(u64, usize) -> Result<Vec<u8>, String>> {
+    read_at: &'a mut R,
+    cache: ReadWindow,
+}
+
+impl<R: FnMut(u64, usize) -> Result<Vec<u8>, String>> Window<'_, R> {
+    /// Read `len` bytes at absolute `pos`. Small reads come from the
+    /// sliding window; reads larger than it go direct.
+    fn get(&mut self, pos: u64, len: usize) -> Result<Vec<u8>, String> {
+        if len > INDEX_WINDOW {
+            return (self.read_at)(pos, len);
+        }
+        self.cache
+            .get(self.read_at, pos, len, INDEX_WINDOW)?
+            .map(<[u8]>::to_vec)
+            .ok_or_else(|| "truncated EBML: unexpected end of file".to_string())
     }
 }
 
@@ -943,8 +981,7 @@ pub fn index_container<R: FnMut(u64, usize) -> Result<Vec<u8>, String>>(
 ) -> Result<IndexedFile, String> {
     let mut w = Window {
         read_at,
-        base: 0,
-        buf: Vec::new(),
+        cache: ReadWindow::new(),
     };
     let magic = w.get(0, 4)?;
     if magic != b"\x1A\x45\xDF\xA3" {

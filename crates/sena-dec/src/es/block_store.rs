@@ -1,7 +1,7 @@
 //! Composite block payload sources: whole-file memory or lazy positioned
 //! reads through the host's io callbacks.
 
-use crate::demux::BlockRef;
+use crate::demux::{BlockRef, ReadWindow};
 use crate::pipeline::DecodeError;
 
 /// Where composite block payloads come from. Both variants share the same
@@ -20,8 +20,7 @@ pub enum BlockStore {
     Lazy {
         blocks: Vec<BlockRef>,
         read_at: Box<dyn FnMut(u64, usize) -> Result<Vec<u8>, String>>,
-        /// `(absolute offset of window[0], window bytes)`.
-        window: (u64, Vec<u8>),
+        window: ReadWindow,
     },
 }
 
@@ -53,18 +52,11 @@ impl BlockStore {
                 read_at, window, ..
             } => {
                 let len = br.len as usize;
-                let end = br.offset + len as u64;
-                let wend = window.0 + window.1.len() as u64;
-                if br.offset < window.0 || end > wend {
-                    let fetch = len.max(LAZY_READ_AHEAD);
-                    let buf = read_at(br.offset, fetch).map_err(DecodeError::Io)?;
-                    if buf.len() < len {
-                        return Err(DecodeError::Format("truncated block payload".into()));
-                    }
-                    *window = (br.offset, buf);
-                }
-                let off = (br.offset - window.0) as usize;
-                Ok(window.1[off..off + len].to_vec())
+                window
+                    .get(read_at, br.offset, len, LAZY_READ_AHEAD)
+                    .map_err(DecodeError::Io)?
+                    .map(<[u8]>::to_vec)
+                    .ok_or_else(|| DecodeError::Format("truncated block payload".into()))
             }
         }
     }

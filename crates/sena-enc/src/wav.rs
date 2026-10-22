@@ -10,55 +10,25 @@ pub fn read_f64(path: &std::path::Path) -> Result<(Vec<f64>, usize, u32), Error>
 }
 
 pub fn read_f64_bytes(f: &[u8]) -> Result<(Vec<f64>, usize, u32), Error> {
-    if f.len() < 44 || &f[0..4] != b"RIFF" || &f[8..12] != b"WAVE" {
+    // The streaming reader is the single WAV parser: feed the whole file
+    // and drain complete frames. Streaming data lengths (0 / 0xFFFFFFFF)
+    // run to EOF, as foobar converter pipes expect.
+    let mut stream = WavStream::new();
+    stream.feed(f)?;
+    if !stream.parsed() {
         return Err(Error::Format("not a WAV file".into()));
     }
-    let ch = u16::from_le_bytes([f[22], f[23]]) as usize;
-    let rate = u32::from_le_bytes([f[24], f[25], f[26], f[27]]);
-    let bits = u16::from_le_bytes([f[34], f[35]]) as usize;
-    let fmt = u16::from_le_bytes([f[20], f[21]]);
-    if ch == 0 || rate == 0 {
-        return Err(Error::Format("bad WAV header".into()));
+    let ch = stream.channels().expect("parsed");
+    let rate = stream.rate().expect("parsed");
+    let mut out = Vec::new();
+    while let Some(frames) = stream.take(usize::MAX)? {
+        out.extend_from_slice(&frames);
     }
-    let mut pos = 12;
-    let mut data = None;
-    while pos + 8 <= f.len() {
-        let id = &f[pos..pos + 4];
-        let sz = u32::from_le_bytes([f[pos + 4], f[pos + 5], f[pos + 6], f[pos + 7]]) as usize;
-        if id == b"data" {
-            data = Some((pos + 8, sz));
-            break;
-        }
-        if sz == usize::MAX || pos + 8 + sz > f.len() {
-            break;
-        }
-        pos += 8 + sz + (sz & 1);
-    }
-    let (d0, dlen_raw) = data.ok_or_else(|| Error::Format("no data chunk".into()))?;
-    // Streaming writers (foobar converter pipes) often set data length to
-    // 0xFFFFFFFF or 0; use the remaining bytes in that case.
-    let dlen = if dlen_raw == 0 || dlen_raw == 0xFFFF_FFFF || d0 + dlen_raw > f.len() {
-        f.len().saturating_sub(d0)
-    } else {
-        dlen_raw
-    };
-    let bytes_per = bits / 8;
-    let block = bytes_per * ch;
-    if block == 0 {
-        return Err(Error::Format(format!("unsupported WAV format {fmt} {bits}bit")));
-    }
-    let n = dlen / block;
-    let mut out = Vec::with_capacity(n * ch);
-    decode_samples(fmt, bits, &f[d0..d0 + n * block], n * ch, &mut out)
-        .map_err(|e| match e {
-            Error::Format(m) => Error::Format(format!("{m} {rate}Hz")),
-            other => other,
-        })?;
     Ok((out, ch, rate))
 }
 
 /// Decode `n_samples` interleaved samples of the given (fmt, bits) payload
-/// into `out`. Shared by the batch reader and the streaming `WavStream`.
+/// into `out`. Shared by `WavStream` (the batch reader drains it too).
 fn decode_samples(
     fmt: u16,
     bits: usize,
@@ -127,20 +97,7 @@ pub fn write_f32(path: &std::path::Path, x: &[f64], rate: u32) -> Result<(), Err
 }
 
 fn write_hdr(out: &mut Vec<u8>, rate: u32, ch: u16, bits: u16, data_len: usize) {
-    let byte_rate = rate * ch as u32 * bits as u32 / 8;
-    let block = ch * bits / 8;
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&(if bits == 32 { 3u16 } else { 1u16 }).to_le_bytes());
-    out.extend_from_slice(&ch.to_le_bytes());
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&byte_rate.to_le_bytes());
-    out.extend_from_slice(&block.to_le_bytes());
-    out.extend_from_slice(&bits.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    sena_core::pcm::write_wav_header(out, rate, ch, bits, data_len as u32);
 }
 
 /// Incremental WAV redder: feed bytes in arbitrary chunks, then take
@@ -238,7 +195,13 @@ impl WavStream {
         // append) are never decoded as samples. 0 / 0xFFFFFFFF = stream to
         // EOF.
         let block = bits / 8 * ch;
-        let dsz = if data_len == 0 || data_len == usize::MAX { None } else { Some(data_len) };
+        // The u32 size field is widened to usize: compare the streaming
+        // sentinel 0xFFFFFFFF against u32::MAX, not usize::MAX.
+        let dsz = if data_len == 0 || data_len == u32::MAX as usize {
+            None
+        } else {
+            Some(data_len)
+        };
         self.declared_frames = dsz.map(|d| d / block);
         self.buf.drain(..ds);
         Ok(())
