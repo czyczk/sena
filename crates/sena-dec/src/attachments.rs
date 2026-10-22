@@ -117,48 +117,22 @@ pub fn plan_attachment_rewrite(
     scan: &IndexedFile,
     attachments: &[Attachment],
 ) -> Result<Vec<WriteOp>, String> {
-    let mut ops = Vec::new();
-    for &(start, _, end) in &scan.attachment_ranges {
-        demux::push_void_ops(&mut ops, start, end)?;
-    }
-    if !attachments.is_empty() {
-        let appended = encode_attachments(attachments);
-        let new_payload_len =
-            (scan.segment_payload_end - scan.segment_payload_start) + appended.len() as u64;
-        let patch = demux::encode_vint_exact(new_payload_len, scan.segment_size_len)?;
-        ops.push(WriteOp::Insert {
-            offset: scan.tracks_end,
-            data: appended,
-        });
-        ops.push(WriteOp::Bytes {
-            offset: scan.segment_size_pos,
-            data: patch,
-        });
-    }
-    Ok(ops)
+    let payload = if attachments.is_empty() {
+        None
+    } else {
+        Some(encode_attachments(attachments))
+    };
+    demux::plan_void_and_insert_after_tracks(
+        scan,
+        scan.attachment_ranges.iter().map(|&(s, _, e)| (s, e)),
+        payload,
+    )
 }
 
 /// Rewrite the attachment set in a complete file buffer; the FFI write path
 /// applies the same plan through io callbacks.
 pub fn rewrite_attachments(original: &[u8], attachments: &[Attachment]) -> Result<Vec<u8>, String> {
-    let scan = demux::index_container(
-        &mut |pos: u64, len: usize| demux::mem_read_at(original, pos, len),
-        false,
-    )?;
-    let ops = plan_attachment_rewrite(&scan, attachments)?;
-    let mut out = original.to_vec();
-    demux::apply_write_ops_to_vec(&mut out, &ops);
-
-    // Verify the result still scans and the SENA-INIT track is intact.
-    let check = demux::index_container(
-        &mut |pos: u64, len: usize| demux::mem_read_at(&out, pos, len),
-        false,
-    )
-    .map_err(|e| format!("rewritten file invalid: {e}"))?;
-    if check.init != scan.init {
-        return Err("SENA-INIT changed after rewrite".into());
-    }
-    Ok(out)
+    demux::rewrite_via_plan(original, |scan| plan_attachment_rewrite(scan, attachments))
 }
 
 /// Walk top-level children of an element with a callback; tolerates unknown

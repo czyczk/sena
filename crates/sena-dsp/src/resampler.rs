@@ -253,7 +253,8 @@ impl Resampler {
         if n_out == 0 {
             return out;
         }
-        let threads = worker_threads(usize::MAX);        if threads > 1 && n_out >= PAR_MIN_FRAMES {
+        let threads = worker_threads(usize::MAX);
+        if threads > 1 && n_out >= PAR_MIN_FRAMES {
             let chunk = n_out.div_ceil(threads);
             std::thread::scope(|s| {
                 for (idx, part) in out.chunks_mut(chunk).enumerate() {

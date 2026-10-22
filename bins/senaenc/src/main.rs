@@ -389,7 +389,7 @@ fn main() {
     // top-band encoder build. use_senav still governs the top-band env.
     let use_senav = opus_mode.unwrap_or(kbps > SENAV_THRESHOLD_KBPS);
 
-    // Topband-stereo resolution (mid encode only; the 15600 Hz+ top track
+    // Topband-stereo resolution (mid encode only; the 12 kHz+ top track
     // never gets the knob):
     // - explicit flag wins, passed through verbatim (no Sena arithmetic);
     // - under --opus-original it is meaningless: warn and ignore;

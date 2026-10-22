@@ -354,7 +354,9 @@ fn parse_simple_block_header(
     let flags = *data.get(rel_pos + 2).ok_or(DemuxError::Truncated {
         context: "simpleblock flags",
     })?;
-    if flags & 0x06 != 0 {
+    // Matroska SimpleBlock flags: bits 1-2 are the lacing mode.
+    const LACING_MASK: u8 = 0x06;
+    if flags & LACING_MASK != 0 {
         return Err(DemuxError::Unsupported("laced frames".into()));
     }
     Ok((track, rel, tn_len + 3))
@@ -1153,6 +1155,63 @@ pub fn apply_write_ops_to_vec(out: &mut Vec<u8>, ops: &[WriteOp]) {
             }
         }
     }
+}
+
+/// Shared skeleton of the Tags/Attachments rewrite plans: void every range
+/// in `old_ranges`, then (when `new_payload` is `Some`) insert the encoded
+/// replacement right after the Tracks element and re-patch the Segment
+/// size. Head placement is what makes the rewrite visible to demuxers at
+/// probe time.
+pub(crate) fn plan_void_and_insert_after_tracks(
+    scan: &IndexedFile,
+    old_ranges: impl IntoIterator<Item = (u64, u64)>,
+    new_payload: Option<Vec<u8>>,
+) -> Result<Vec<WriteOp>, String> {
+    let mut ops = Vec::new();
+    for (start, end) in old_ranges {
+        push_void_ops(&mut ops, start, end)?;
+    }
+    if let Some(appended) = new_payload {
+        let new_payload_len =
+            (scan.segment_payload_end - scan.segment_payload_start) + appended.len() as u64;
+        let patch = encode_vint_exact(new_payload_len, scan.segment_size_len)?;
+        ops.push(WriteOp::Insert {
+            offset: scan.tracks_end,
+            data: appended,
+        });
+        ops.push(WriteOp::Bytes {
+            offset: scan.segment_size_pos,
+            data: patch,
+        });
+    }
+    Ok(ops)
+}
+
+/// Shared body of the in-buffer Tags/Attachments rewrites: scan, plan via
+/// `plan`, apply in place, then verify the rewritten file still scans and
+/// the SENA-INIT track is untouched.
+pub(crate) fn rewrite_via_plan(
+    original: &[u8],
+    plan: impl FnOnce(&IndexedFile) -> Result<Vec<WriteOp>, String>,
+) -> Result<Vec<u8>, String> {
+    let scan = index_container(
+        &mut |pos: u64, len: usize| mem_read_at(original, pos, len),
+        false,
+    )?;
+    let ops = plan(&scan)?;
+    let mut out = original.to_vec();
+    apply_write_ops_to_vec(&mut out, &ops);
+
+    // Verify the result still scans and the SENA-INIT track is intact.
+    let check = index_container(
+        &mut |pos: u64, len: usize| mem_read_at(&out, pos, len),
+        false,
+    )
+    .map_err(|e| format!("rewritten file invalid: {e}"))?;
+    if check.init != scan.init {
+        return Err("SENA-INIT changed after rewrite".into());
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

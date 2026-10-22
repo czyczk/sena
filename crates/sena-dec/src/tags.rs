@@ -182,49 +182,19 @@ pub fn plan_user_tag_rewrite(
     entries: &[(String, String)],
 ) -> Result<Vec<WriteOp>, String> {
     let entries = sanitize_entries(entries);
-    let mut ops = Vec::new();
-    for &(start, end) in scan.tag_ranges.iter() {
-        demux::push_void_ops(&mut ops, start, end)?;
-    }
-    if !entries.is_empty() {
-        let appended = build_user_tags(&entries);
-        let new_payload_len =
-            (scan.segment_payload_end - scan.segment_payload_start) + appended.len() as u64;
-        let patch = demux::encode_vint_exact(new_payload_len, scan.segment_size_len)?;
-        ops.push(WriteOp::Insert {
-            offset: scan.tracks_end,
-            data: appended,
-        });
-        ops.push(WriteOp::Bytes {
-            offset: scan.segment_size_pos,
-            data: patch,
-        });
-    }
-    Ok(ops)
+    let payload = if entries.is_empty() {
+        None
+    } else {
+        Some(build_user_tags(&entries))
+    };
+    demux::plan_void_and_insert_after_tracks(scan, scan.tag_ranges.iter().copied(), payload)
 }
 
 /// Rewrite user metadata in a complete Sena file buffer. Equivalent to
 /// planning the rewrite on the buffer and applying it in place; kept for the
 /// CLI/tests, the FFI write path applies the same plan through io callbacks.
 pub fn rewrite_user_tags(original: &[u8], entries: &[(String, String)]) -> Result<Vec<u8>, String> {
-    let scan = demux::index_container(
-        &mut |pos: u64, len: usize| demux::mem_read_at(original, pos, len),
-        false,
-    )?;
-    let ops = plan_user_tag_rewrite(&scan, entries)?;
-    let mut out = original.to_vec();
-    demux::apply_write_ops_to_vec(&mut out, &ops);
-
-    // Verify the result still scans and the SENA-INIT track is intact.
-    let check = demux::index_container(
-        &mut |pos: u64, len: usize| demux::mem_read_at(&out, pos, len),
-        false,
-    )
-    .map_err(|e| format!("rewritten file invalid: {e}"))?;
-    if check.init != scan.init {
-        return Err("SENA-INIT changed after rewrite".into());
-    }
-    Ok(out)
+    demux::rewrite_via_plan(original, |scan| plan_user_tag_rewrite(scan, entries))
 }
 
 #[cfg(test)]

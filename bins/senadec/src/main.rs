@@ -117,6 +117,26 @@ fn write_all(
     }
 }
 
+fn print_info(info: &sena_dec::pipeline::DecodedInfo, include_sha: bool) {
+    eprintln!(
+        "info: codec={} version={} rate={} ch={} playable={} frames ({:.6} s)",
+        sena_core::es::codec_name(
+            sena_core::Profile::from_crossover(info.profile as f64).expect("profile number"),
+            info.three_track,
+            info.mid_codec,
+            info.hf_codec,
+        ),
+        info.sena_version,
+        info.sample_rate,
+        info.channels,
+        info.playable_frames,
+        info.playable_frames as f64 / info.sample_rate as f64
+    );
+    if include_sha && !info.audio_sha256.is_empty() {
+        eprintln!("info: audio-sha256={}", info.audio_sha256);
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -140,24 +160,7 @@ fn run() -> Result<(), String> {
         for w in &warnings {
             eprintln!("warning: {w}");
         }
-        eprintln!(
-            "info: codec={} version={} rate={} ch={} playable={} frames ({:.6} s)",
-            sena_core::es::codec_name(
-                sena_core::Profile::from_crossover(info.profile as f64)
-                    .expect("profile number"),
-                info.three_track,
-                info.mid_codec,
-                info.hf_codec,
-            ),
-            info.sena_version,
-            info.sample_rate,
-            info.channels,
-            info.playable_frames,
-            info.playable_frames as f64 / info.sample_rate as f64
-        );
-        if !info.audio_sha256.is_empty() {
-            eprintln!("info: audio-sha256={}", info.audio_sha256);
-        }
+        print_info(&info, true);
         return Ok(());
     }
 
@@ -166,20 +169,7 @@ fn run() -> Result<(), String> {
     for w in decoded.warnings() {
         eprintln!("warning: {w}");
     }
-    eprintln!(
-        "info: codec={} version={} rate={} ch={} playable={} frames ({:.6} s)",
-        sena_core::es::codec_name(
-            sena_core::Profile::from_crossover(info.profile as f64).expect("profile number"),
-            info.three_track,
-            info.mid_codec,
-            info.hf_codec,
-        ),
-        info.sena_version,
-        info.sample_rate,
-        info.channels,
-        info.playable_frames,
-        info.playable_frames as f64 / info.sample_rate as f64
-    );
+    print_info(info, false);
 
     if let Some(prefix) = &args.dump_prefix {
         let lf_name = prefix.with_extension("lf.wav");
@@ -219,39 +209,28 @@ fn run() -> Result<(), String> {
             ));
         }
     }
-    match args.format {
-        Format::WavF32 | Format::WavS24 | Format::WavS16 => {
-            let (fmt, bits) = match args.format {
-                Format::WavF32 => (SampleFormat::F32, 32),
-                Format::WavS24 => (SampleFormat::S24, 24),
-                _ => (SampleFormat::S16, 16),
-            };
-            let data = output::encode_wav(pcm, fmt, args.dither, info.sample_rate).map_err(|e| e.to_string())?;
-            write_all(&mut std::io::stdout(), &data, out_path).map_err(|e| e.to_string())?;
-            eprintln!(
-                "wrote {} {bits}-bit WAV ({} bytes)",
-                out_path
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "stdout".into()),
-                data.len()
-            );
-        }
-        Format::RawF32 | Format::RawS24 | Format::RawS16 => {
-            let (fmt, bits) = match args.format {
-                Format::RawF32 => (SampleFormat::F32, 32),
-                Format::RawS24 => (SampleFormat::S24, 24),
-                _ => (SampleFormat::S16, 16),
-            };
-            let data = output::encode_raw(pcm, fmt, args.dither).map_err(|e| e.to_string())?;
-            write_all(&mut std::io::stdout(), &data, out_path).map_err(|e| e.to_string())?;
-            eprintln!(
-                "wrote {} raw {bits}-bit PCM ({} bytes)",
-                out_path
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "stdout".into()),
-                data.len()
-            );
-        }
-    }
+    let (fmt, bits, is_wav) = match args.format {
+        Format::WavF32 => (SampleFormat::F32, 32, true),
+        Format::WavS24 => (SampleFormat::S24, 24, true),
+        Format::WavS16 => (SampleFormat::S16, 16, true),
+        Format::RawF32 => (SampleFormat::F32, 32, false),
+        Format::RawS24 => (SampleFormat::S24, 24, false),
+        Format::RawS16 => (SampleFormat::S16, 16, false),
+    };
+    let data = if is_wav {
+        output::encode_wav(pcm, fmt, args.dither, info.sample_rate).map_err(|e| e.to_string())?
+    } else {
+        output::encode_raw(pcm, fmt, args.dither).map_err(|e| e.to_string())?
+    };
+    write_all(&mut std::io::stdout(), &data, out_path).map_err(|e| e.to_string())?;
+    let dest = out_path
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "stdout".into());
+    let label = if is_wav {
+        format!("{bits}-bit WAV")
+    } else {
+        format!("raw {bits}-bit PCM")
+    };
+    eprintln!("wrote {dest} {label} ({} bytes)", data.len());
     Ok(())
 }

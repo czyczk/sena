@@ -184,14 +184,13 @@ pub fn encode_bytes(cfg: &EncoderConfig, input: &[u8], output: &Path) -> Result<
     encode_stream(cfg, &mut bytes, output)
 }
 
-/// Audio SHA-256 of the encoded audio elementary streams carried by the
-/// container: the Opus stream (OpusHead + Opus audio packets) and the
-/// xHE-AAC stream (ASC + raw AUs), in Sena track order. The streams are the
 /// Audio content hash (domain v4): SHA-256 over the zeroed-hash SENA-INIT
-/// blob and all composite block payloads in decode order. The hash is
-/// length-prefixed and domain-separated so it is deterministic and
-/// independent of container layout, timestamps and tags. It intentionally
-/// does NOT hash the input PCM or the decoded output.
+/// blob and all composite block payloads in decode order — the Opus stream
+/// (OpusHead + Opus audio packets) and the xHE-AAC stream (ASC + raw AUs),
+/// in Sena track order. The hash is length-prefixed and domain-separated
+/// so it is deterministic and independent of container layout, timestamps
+/// and tags. It intentionally does NOT hash the input PCM or the decoded
+/// output.
 pub fn encoded_audio_sha256_es(init_zeroed_blob: &[u8], blocks: &[Vec<u8>]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(es::SHA256_DOMAIN_V4);
@@ -1058,21 +1057,7 @@ fn build_codec_commands(
             })?;
             let win_host = needs_windows_paths(ezcd_path);
             let mid_m4a_arg = cli_path(&mid_m4a, win_host)?;
-            let mut c = Command::new(ezcd_path);
-            c.arg("encode")
-                .arg("--encoder")
-                .arg("xhe-aac-fhg-iis")
-                .arg("--mode")
-                .arg("cbr")
-                .arg("--bitrate")
-                .arg(sena_core::XFI_MID_KBPS.to_string())
-                .arg("--sample-rate")
-                .arg(sena_core::XFI_MID_RATE.to_string())
-                .arg("--resample")
-                .arg("off")
-                .arg("-o")
-                .arg(&mid_m4a_arg)
-                .arg("-");
+            let c = ezcd_cmd(ezcd_path, sena_core::XFI_MID_KBPS, &mid_m4a_arg);
             pipes.push((RailRole::MidXhe44, "ezcd-cli(mid)", c));
         } else {
             opus_mid.arg("-").arg(&mid_ogg);
@@ -1102,26 +1087,34 @@ fn build_codec_commands(
                 let win_host = needs_windows_paths(ezcd_path);
                 let hf_m4a = wd.join("hf.m4a");
                 let hf_m4a_arg = cli_path(&hf_m4a, win_host)?;
-                let mut c = Command::new(ezcd_path);
-                c.arg("encode")
-                    .arg("--encoder")
-                    .arg("xhe-aac-fhg-iis")
-                    .arg("--mode")
-                    .arg("cbr")
-                    .arg("--bitrate")
-                    .arg(rail_kbps.to_string())
-                    .arg("--sample-rate")
-                    .arg(sena_core::XFI_MID_RATE.to_string())
-                    .arg("--resample")
-                    .arg("off")
-                    .arg("-o")
-                    .arg(&hf_m4a_arg)
-                    .arg("-");
+                let c = ezcd_cmd(ezcd_path, rail_kbps, &hf_m4a_arg);
                 pipes.push((RailRole::HfXhe44, "ezcd-cli(hf)", c));
             }
         }
     }
     Ok(pipes)
+}
+
+/// ezcd-cli xHE-AAC CBR invocation shared by the xfi mid and top-band
+/// encodes: same encoder, mode, and 44.1 kHz rate; only bitrate and output
+/// path differ.
+fn ezcd_cmd(ezcd_path: &str, kbps: u32, out_arg: &str) -> Command {
+    let mut c = Command::new(ezcd_path);
+    c.arg("encode")
+        .arg("--encoder")
+        .arg("xhe-aac-fhg-iis")
+        .arg("--mode")
+        .arg("cbr")
+        .arg("--bitrate")
+        .arg(kbps.to_string())
+        .arg("--sample-rate")
+        .arg(sena_core::XFI_MID_RATE.to_string())
+        .arg("--resample")
+        .arg("off")
+        .arg("-o")
+        .arg(out_arg)
+        .arg("-");
+    c
 }
 
 /// opusenc invocation shared by the mid and top-band encodes.

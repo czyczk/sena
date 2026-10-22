@@ -48,49 +48,59 @@ pub fn read_f64_bytes(f: &[u8]) -> Result<(Vec<f64>, usize, u32), Error> {
         return Err(Error::Format(format!("unsupported WAV format {fmt} {bits}bit")));
     }
     let n = dlen / block;
-    let mut out = vec![0.0f64; n * ch];
+    let mut out = Vec::with_capacity(n * ch);
+    decode_samples(fmt, bits, &f[d0..d0 + n * block], n * ch, &mut out)
+        .map_err(|e| match e {
+            Error::Format(m) => Error::Format(format!("{m} {rate}Hz")),
+            other => other,
+        })?;
+    Ok((out, ch, rate))
+}
+
+/// Decode `n_samples` interleaved samples of the given (fmt, bits) payload
+/// into `out`. Shared by the batch reader and the streaming `WavStream`.
+fn decode_samples(
+    fmt: u16,
+    bits: usize,
+    src: &[u8],
+    n_samples: usize,
+    out: &mut Vec<f64>,
+) -> Result<(), Error> {
     match (fmt, bits) {
         (1, 8) => {
-            for i in 0..n * ch {
-                let v = f[d0 + i] as f64;
-                out[i] = (v - 128.0) / 128.0;
+            for &b in src.iter().take(n_samples) {
+                out.push((b as f64 - 128.0) / 128.0);
             }
         }
         (1, 16) => {
-            for i in 0..n * ch {
-                let v = i16::from_le_bytes([f[d0 + 2 * i], f[d0 + 2 * i + 1]]);
-                out[i] = v as f64 / 32768.0;
+            for c in src.chunks_exact(2).take(n_samples) {
+                let v = i16::from_le_bytes([c[0], c[1]]);
+                out.push(v as f64 / 32768.0);
             }
         }
         (1, 24) => {
-            for i in 0..n * ch {
-                let b0 = f[d0 + 3 * i] as i32;
-                let b1 = f[d0 + 3 * i + 1] as i32;
-                let b2 = f[d0 + 3 * i + 2] as i32;
-                let v = (b0 | (b1 << 8) | (b2 << 16)) as i32;
+            for c in src.chunks_exact(3).take(n_samples) {
+                let b0 = c[0] as i32;
+                let b1 = c[1] as i32;
+                let b2 = c[2] as i32;
                 // sign-extend 24-bit
-                let v = (v << 8) >> 8;
-                out[i] = v as f64 / 8_388_608.0;
+                let v = ((b0 | (b1 << 8) | (b2 << 16)) << 8) >> 8;
+                out.push(v as f64 / 8_388_608.0);
             }
         }
         (3, 32) => {
-            for i in 0..n * ch {
-                let v = f32::from_le_bytes([
-                    f[d0 + 4 * i],
-                    f[d0 + 4 * i + 1],
-                    f[d0 + 4 * i + 2],
-                    f[d0 + 4 * i + 3],
-                ]);
-                out[i] = v as f64;
+            for c in src.chunks_exact(4).take(n_samples) {
+                let v = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                out.push(v as f64);
             }
         }
         _ => {
             return Err(Error::Format(format!(
-                "unsupported WAV format {fmt} {bits}bit {rate}Hz"
+                "unsupported WAV format {fmt} {bits}bit"
             )))
         }
     }
-    Ok((out, ch, rate))
+    Ok(())
 }
 
 pub fn write_s16(path: &std::path::Path, x: &[f64], rate: u32) -> Result<(), Error> {
@@ -265,40 +275,7 @@ impl WavStream {
             n = n.min(left);
         }
         let mut out = Vec::with_capacity(n * self.ch);
-        match (self.fmt, self.bits) {
-            (1, 8) => {
-                for i in 0..n * self.ch {
-                    out.push((self.buf[i] as f64 - 128.0) / 128.0);
-                }
-            }
-            (1, 16) => {
-                for i in 0..n * self.ch {
-                    let v = i16::from_le_bytes([self.buf[2 * i], self.buf[2 * i + 1]]);
-                    out.push(v as f64 / 32768.0);
-                }
-            }
-            (1, 24) => {
-                for i in 0..n * self.ch {
-                    let b0 = self.buf[3 * i] as i32;
-                    let b1 = self.buf[3 * i + 1] as i32;
-                    let b2 = self.buf[3 * i + 2] as i32;
-                    let v = ((b0 | (b1 << 8) | (b2 << 16)) << 8) >> 8;
-                    out.push(v as f64 / 8_388_608.0);
-                }
-            }
-            (3, 32) => {
-                for i in 0..n * self.ch {
-                    let v = f32::from_le_bytes([
-                        self.buf[4 * i],
-                        self.buf[4 * i + 1],
-                        self.buf[4 * i + 2],
-                        self.buf[4 * i + 3],
-                    ]);
-                    out.push(v as f64);
-                }
-            }
-            _ => return Err(Error::Format(format!("unsupported WAV format {} {}bit", self.fmt, self.bits))),
-        }
+        decode_samples(self.fmt, self.bits, &self.buf, n * self.ch, &mut out)?;
         self.buf.drain(..n * block);
         self.frames_taken += n;
         Ok(Some(out))

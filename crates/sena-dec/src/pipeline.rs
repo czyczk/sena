@@ -11,10 +11,16 @@ use sena_dsp::Resampler;
 
 use crate::demux::Demuxed;
 
-pub const SAMPLE_RATE: u32 = 48000;
+pub const SAMPLE_RATE: u32 = sena_core::SAMPLE_RATE;
 pub const XHE_TRIM_CORE_SAMPLES: usize = 1024;
 /// Maximum Opus frame size (120 ms at 48 kHz, RFC 6716 §2).
 pub(crate) const MAX_OPUS_FRAME_SAMPLES: usize = 5760;
+
+/// Passband of the LF -> 44.1 kHz resampler: the LF content ends at the
+/// 300/600 Hz crossover, so a 1 kHz-passband kernel replaces the
+/// full-Nyquist one (the 441/160 / 441/320 lcms would otherwise force
+/// absurd tap counts for zero in-band gain).
+pub(crate) const LF_TO_44K_PASS_HZ: f64 = 1_000.0;
 
 #[derive(Debug)]
 pub enum DecodeError {
@@ -446,12 +452,8 @@ pub fn decode(demux: &Demuxed) -> Result<Decoded, DecodeError> {
                 .iter()
                 .map(|&s| f64::from(s))
                 .collect();
-            // 44.1 kHz-output streams: the LF content ends at the 300/600
-            // Hz crossover, so a 1 kHz-passband kernel replaces the
-            // full-Nyquist one (the 441/160 / 441/320 lcms would otherwise
-            // force absurd tap counts for zero in-band gain).
             let lf48 = if out_rate == sena_core::XFI_MID_RATE {
-                Resampler::new_with_passband(core_rate as u32, out_rate, 1_000.0)
+                Resampler::new_with_passband(core_rate as u32, out_rate, LF_TO_44K_PASS_HZ)
                     .process(&lf_after, 2)
             } else {
                 Resampler::new(core_rate as u32, out_rate).process(&lf_after, 2)

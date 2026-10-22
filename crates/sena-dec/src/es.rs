@@ -182,10 +182,9 @@ struct State {
     finished: bool,
 }
 
-/// Core samples of the AU window preceding the current production point:
-/// the lane trim when a mid-stream anchor/join starts before `start_abs`.
-/// Core samples of the AU window preceding the production point, with
-/// both timeline positions in output-rate units (48 kHz or 44.1 kHz).
+/// Core samples of the AU window preceding the production point: the lane
+/// trim when a mid-stream anchor/join starts before `start_abs`. Both
+/// timeline positions are in output-rate units (48 kHz or 44.1 kHz).
 fn trim_core_samples_out(start_abs: i64, au_start: i64, core_rate: u32, out_rate: u32) -> usize {
     ((start_abs - au_start) * core_rate as i64 / out_rate as i64).max(0) as usize
 }
@@ -208,7 +207,8 @@ fn tf_emittable(st: &State) -> i128 {
     };
     // Window emit index of the current production point (the decode anchor
     // is folded into tf_trim, as in the v1 streaming decoder).
-    let j = st.produced as i128 + st.tf_trim as i128 - 3 * st.tf_base16 as i128;
+    let up = sena_core::HF_TRACK_UP as i128;
+    let j = st.produced as i128 + st.tf_trim as i128 - up * st.tf_base16 as i128;
     right_cap as i128 - j
 }
 
@@ -428,7 +428,7 @@ impl EsDecoder {
                 sena_core::XFI_MID_RATE => Resampler::new_with_passband(
                     self.params.init.lf_rate,
                     out_rate,
-                    1_000.0,
+                    crate::pipeline::LF_TO_44K_PASS_HZ,
                 ),
                 _ => Resampler::new(self.params.init.lf_rate, out_rate),
             },
@@ -1464,10 +1464,12 @@ impl EsDecoder {
                 // behind the next emit point: the shift needs HILBERT_DELAY
                 // frames of left context and the resampler its guard.
                 let rs = &top.rs;
-                let j_next = (st.produced + st.tf_trim as u64) as i128 - 3 * st.tf_base16 as i128;
-                let keep_from16 =
-                    ((j_next - HILBERT_DELAY as i128) / 3 - rs.guard_frames() as i128 - 1).max(0)
-                        as usize;
+                let up = sena_core::HF_TRACK_UP as i128;
+                let j_next = (st.produced + st.tf_trim as u64) as i128 - up * st.tf_base16 as i128;
+                let keep_from16 = ((j_next - HILBERT_DELAY as i128) / up
+                    - rs.guard_frames() as i128
+                    - 1)
+                .max(0) as usize;
                 let cur16 = st.tf_raw.len() / 2;
                 let drain = keep_from16.min(cur16);
                 if drain > 0 {
@@ -2067,11 +2069,10 @@ impl EsDecoder {
     }
 }
 
-/// Start of xHE-mid AU `k`'s content on the 48 kHz grid of its arrival
-/// block — the rational-rate generalization of `lf_au_start48` (44.1 kHz
-/// does not divide 48 kHz, so per-AU durations alternate 1114/1115).
 /// Start of xHE AU `k`'s content on the output timeline (48 kHz grid for
-/// 48 kHz-output streams, 44.1 kHz for the all-xHE variant). The placement
+/// 48 kHz-output streams, 44.1 kHz for the all-xHE variant) — the
+/// rational-rate generalization of `lf_au_start48` (44.1 kHz does not
+/// divide 48 kHz, so per-AU durations alternate 1114/1115). The placement
 /// residue rides the encoder's 48 kHz block grid; AU 0 anchors at -1024
 /// (its warmup preroll).
 fn mx_au_start_out(k: u64, block_ts_ns: u64, out_rate: u32) -> i64 {
@@ -2136,10 +2137,11 @@ fn top_window(
         let rs = &top.rs;
         let win16: Vec<f64> = tf_raw.iter().map(|&s| f64::from(s)).collect();
         let up = rs.process(&win16, 2);
-        let origin = tf_seek_base as i64 + 3 * tf_base16 as i64 - tf_trim as i64;
+        let up_ratio = sena_core::HF_TRACK_UP as i64;
+        let origin = tf_seek_base as i64 + up_ratio * tf_base16 as i64 - tf_trim as i64;
         let shifted =
             sena_dsp::shift_up_offset(&up, 2, sena_core::HF_SPLIT_HZ, SAMPLE_RATE, origin);
-        let j_start = produced as i128 + tf_trim as i128 - 3 * tf_base16 as i128;
+        let j_start = produced as i128 + tf_trim as i128 - up_ratio as i128 * tf_base16 as i128;
         if j_start < 0 {
             return Err(DecodeError::Format(
                 "top-band window underrun (negative emit index)".into(),

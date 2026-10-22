@@ -21,27 +21,17 @@ fn be32(f: &[u8], off: usize) -> u32 {
 /// Read the stream's actual sample rate from mdhd timescale.
 pub fn m4a_stream_rate(path: &Path) -> Result<u32, Error> {
     let f = std::fs::read(path)?;
-    for (tag, s, e) in boxes(&f, 0, f.len()) {
-        if tag != b"moov" {
-            continue;
-        }
-        for (tag2, s2, e2) in boxes(&f, s, e) {
-            if tag2 != b"trak" {
-                continue;
+    let (mdia_s, mdia_e) = find_mdia(&f).ok_or_else(|| Error::Format("mdhd not found".into()))?;
+    for (tag, s, e) in boxes(&f, mdia_s, mdia_e) {
+        if tag == b"mdhd" {
+            if s + 20 > e {
+                return Err(Error::Format("mdhd truncated".into()));
             }
-            for (tag3, s3, e3) in boxes(&f, s2, e2) {
-                if tag3 == b"mdia" {
-                    for (tag4, s4, _e4) in boxes(&f, s3, e3) {
-                        if tag4 == b"mdhd" {
-                            let ver = f[s4];
-                            // version(1) flags(3), then v1: 8+8 creation/mod
-                            // times, v0: 4+4; timescale follows.
-                            let off = if ver == 1 { 16 } else { 12 };
-                            return Ok(be32(&f, s4 + off));
-                        }
-                    }
-                }
-            }
+            let ver = f[s];
+            // version(1) flags(3), then v1: 8+8 creation/mod
+            // times, v0: 4+4; timescale follows.
+            let off = if ver == 1 { 16 } else { 12 };
+            return Ok(be32(&f, s + off));
         }
     }
     Err(Error::Format("mdhd not found".into()))
@@ -70,45 +60,47 @@ fn boxes(f: &[u8], start: usize, end: usize) -> Vec<(&[u8], usize, usize)> {
     out
 }
 
+/// First-child lookup: return the payload range of the first box with the
+/// given tag inside `[start, end)`, or `None`.
+fn find_child(f: &[u8], start: usize, end: usize, want: &[u8; 4]) -> Option<(usize, usize)> {
+    boxes(f, start, end)
+        .into_iter()
+        .find(|(tag, _, _)| *tag == want)
+        .map(|(_, s, e)| (s, e))
+}
+
+/// Walk `moov > trak > mdia` and return the first mdia payload range.
+fn find_mdia(f: &[u8]) -> Option<(usize, usize)> {
+    let (moov_s, moov_e) = find_child(f, 0, f.len(), b"moov")?;
+    let (trak_s, trak_e) = find_child(f, moov_s, moov_e, b"trak")?;
+    find_child(f, trak_s, trak_e, b"mdia")
+}
+
+/// Walk `moov > trak > mdia > minf > stbl` and return the first stbl payload range.
+fn find_stbl(f: &[u8]) -> Option<(usize, usize)> {
+    let (mdia_s, mdia_e) = find_mdia(f)?;
+    let (minf_s, minf_e) = find_child(f, mdia_s, mdia_e, b"minf")?;
+    find_child(f, minf_s, minf_e, b"stbl")
+}
+
 fn find_asc(f: &[u8]) -> Result<Vec<u8>, Error> {
     // walk: moov > trak > mdia > minf > stbl > stsd > mp4a > esds > desc 0x05
-    for (tag, s, e) in boxes(f, 0, f.len()) {
-        if tag != b"moov" {
+    let (stbl_s, stbl_e) =
+        find_stbl(f).ok_or_else(|| Error::Format("ASC not found in m4a".into()))?;
+    for (tag, s, e) in boxes(f, stbl_s, stbl_e) {
+        if tag != b"stsd" {
             continue;
         }
-        for (tag2, s2, e2) in boxes(f, s, e) {
-            if tag2 != b"trak" {
-                continue;
-            }
-            for (tag3, s3, e3) in boxes(f, s2, e2) {
-                if tag3 != b"mdia" {
-                    continue;
-                }
-                for (tag4, s4, e4) in boxes(f, s3, e3) {
-                    if tag4 != b"minf" {
-                        continue;
-                    }
-                    for (tag5, s5, e5) in boxes(f, s4, e4) {
-                        if tag5 != b"stbl" {
-                            continue;
-                        }
-                        for (tag6, s6, e6) in boxes(f, s5, e5) {
-                            if tag6 != b"stsd" {
-                                continue;
-                            }
-                            // entry at s6+4 (version/flags) + 4 (count)
-                            let (_, es, ee) = boxes(f, s6 + 8, e6)[0];
-                            // mp4a entry: 8 + 28 audio header
-                            for (tag7, s7, e7) in boxes(f, es + 28, ee) {
-                                if tag7 == b"esds" {
-                                    if let Some(asc) = walk_descs(f, s7 + 4, e7) {
-                                        return Ok(asc);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+        // entry at s+4 (version/flags) + 4 (count)
+        let Some((_, es, ee)) = boxes(f, s + 8, e).into_iter().next() else {
+            return Err(Error::Format("stsd has no entries".into()));
+        };
+        // mp4a entry: 8 + 28 audio header
+        for (tag7, s7, e7) in boxes(f, es + 28, ee) {
+            if tag7 == b"esds"
+                && let Some(asc) = walk_descs(f, s7 + 4, e7)
+            {
+                return Ok(asc);
             }
         }
     }
@@ -162,50 +154,30 @@ fn find_aus(f: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
     let mut sizes: Option<Vec<u32>> = None;
     let mut mdat_start = None;
     let mut first_chunk_offset = None;
-    for (tag, s, e) in boxes(f, 0, f.len()) {
+    for (tag, s, _e) in boxes(f, 0, f.len()) {
         if tag == b"mdat" {
             mdat_start = Some(s);
         }
-        if tag == b"moov" {
-            for (t2, s2, e2) in boxes(f, s, e) {
-                if t2 != b"trak" {
-                    continue;
+    }
+    if let Some((stbl_s, stbl_e)) = find_stbl(f) {
+        for (t, s, _e) in boxes(f, stbl_s, stbl_e) {
+            if t == b"stsz" {
+                let count = be32(f, s + 8) as usize;
+                let mut v = Vec::with_capacity(count);
+                for i in 0..count {
+                    v.push(be32(f, s + 12 + 4 * i));
                 }
-                for (t3, s3, e3) in boxes(f, s2, e2) {
-                    if t3 != b"mdia" {
-                        continue;
-                    }
-                    for (t4, s4, e4) in boxes(f, s3, e3) {
-                        if t4 != b"minf" {
-                            continue;
-                        }
-                        for (t5, s5, e5) in boxes(f, s4, e4) {
-                            if t5 != b"stbl" {
-                                continue;
-                            }
-                            for (t6, s6, _e6) in boxes(f, s5, e5) {
-                                if t6 == b"stsz" {
-                                    let count = be32(f, s6 + 8) as usize;
-                                    let mut v = Vec::with_capacity(count);
-                                    for i in 0..count {
-                                        v.push(be32(f, s6 + 12 + 4 * i));
-                                    }
-                                    sizes = Some(v);
-                                }
-                                if t6 == b"stco" {
-                                    // stco payload: version/flags(4) + count(4)
-                                    // + chunk offsets; the first offset is the
-                                    // authoritative start of AU #0. exhale's
-                                    // mdat preamble length can vary, so the
-                                    // old hard-coded `mdat + 2` is unreliable.
-                                    let count = be32(f, s6 + 4) as usize;
-                                    if count > 0 {
-                                        first_chunk_offset = Some(be32(f, s6 + 8) as usize);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                sizes = Some(v);
+            }
+            if t == b"stco" {
+                // stco payload: version/flags(4) + count(4)
+                // + chunk offsets; the first offset is the
+                // authoritative start of AU #0. exhale's
+                // mdat preamble length can vary, so the
+                // old hard-coded `mdat + 2` is unreliable.
+                let count = be32(f, s + 4) as usize;
+                if count > 0 {
+                    first_chunk_offset = Some(be32(f, s + 8) as usize);
                 }
             }
         }

@@ -135,6 +135,11 @@ pub const HF_TIER2_MIN_TOTAL_KBPS: u32 = 320;
 /// shifted down to baseband (0..8 kHz) and carried at 16 kHz.
 pub const HF_TRACK_RATE: u32 = 16000;
 
+/// Upsample ratio from the 16 kHz top-band track rate to the 48 kHz output
+/// rate. Used by the decoder to convert `tf_raw` 16 kHz indices to 48 kHz
+/// output frames.
+pub const HF_TRACK_UP: u32 = SAMPLE_RATE / HF_TRACK_RATE;
+
 /// Nominal totals at (and above) which the encoder uses the three-track
 /// layout; below it the top bands stay in the single A_OPUS track.
 pub const THREE_TRACK_MIN_KBPS: u32 = 288;

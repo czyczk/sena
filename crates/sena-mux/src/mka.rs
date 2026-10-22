@@ -88,7 +88,9 @@ pub fn write_sena(
             // this is always within i16 range for Sena block timing.
             let rel = ((f.t_ns - start) / TIMECODE_SCALE) as i16;
             sb.extend_from_slice(&rel.to_be_bytes());
-            sb.push(0x80); // keyframe, no lacing
+            // Matroska SimpleBlock flags: bit 7 = keyframe, lacing = none.
+            const KEYFRAME_NO_LACING: u8 = 0x80;
+            sb.push(KEYFRAME_NO_LACING);
             sb.extend_from_slice(&f.data);
             ebml::write_element(&mut cluster, &[0xA3], &sb);
             idx += 1;
