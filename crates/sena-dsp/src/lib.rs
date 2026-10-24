@@ -12,7 +12,7 @@ mod window;
 pub use crossover::{CrossoverStream, split};
 pub use resampler::{Resampler, StreamResampler};
 pub use ssb::{HILBERT_DELAY, HILBERT_TAPS, ShiftStream, hilbert_taps, shift_down, shift_up, shift_up_offset};
-pub use tilt::{FirStream, tilt_taps};
+pub use tilt::{FirStream, lowpass_taps, tilt_taps};
 
 /// Cap on spawned worker threads in the parallel fill loops.
 const MAX_WORKERS: usize = 16;

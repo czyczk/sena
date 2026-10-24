@@ -115,7 +115,9 @@ pub fn account(total_kbps: u32, profile: Profile) -> Option<(u32, u32)> {
 /// shifted down by this same frequency (analytic-signal SSB shift) so the
 /// top track codes it as baseband content; at 16 kHz stream rate the 12 kHz
 /// shift exactly fills the 0..8 kHz baseband, and content above 20 kHz is
-/// dropped (Opus itself stops at 20 kHz).
+/// dropped (Opus itself stops at 20 kHz). The 44.1 kHz xHE top instead
+/// carries the band up to the 22.05 kHz output Nyquist, enforced by an
+/// encode-side bandlimit ([`XFI_TOP_BANDLIMIT_HZ`]).
 pub const HF_SPLIT_HZ: f64 = 12000.0;
 
 /// Nominal rate of the A_OPUSHF (top band) opus track as a function of the
@@ -265,6 +267,16 @@ pub fn xfi_hf_codec(total_kbps: u32) -> HfCodec {
 /// the 22.05 kHz Nyquist as usual) — the full-Nyquist spec would force a
 /// ~192k-tap kernel at the 7.056 MHz lcm for zero audible benefit.
 pub const XFI_MID_RESAMPLE_PASS_HZ: f64 = 13_000.0;
+
+/// Coded upper extent of the top band for the 44.1 kHz-output variant
+/// (xHE top): the output Nyquist, 22050 Hz. The Opus top needs no such
+/// bound (its 16 kHz rail's decimation filter intrinsically drops source
+/// content above 20 kHz), but the 44.1 kHz xHE rail can carry the whole
+/// shifted band (12..24 kHz as baseband 0..12 kHz) while the output cannot
+/// represent anything above 22.05 kHz — the decode-side shift-up would
+/// fold it, mirrored, onto 20.1..22.05 kHz. The encoder therefore low-
+/// passes the top branch at this frequency before the SSB shift.
+pub const XFI_TOP_BANDLIMIT_HZ: f64 = XFI_MID_RATE as f64 / 2.0;
 
 /// Nominal top-band rate for the xfi family: 96k at the 256k minimum,
 /// +1k per +1k total, capped at 128k (reached at 288k).

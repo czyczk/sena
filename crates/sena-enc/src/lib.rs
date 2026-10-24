@@ -71,7 +71,9 @@ pub struct EncoderConfig<'a> {
     pub mid_codec: sena_core::MidCodec,
     /// Top-band codec (three-track only): `Xhe` = Fraunhofer IIS xHE-AAC
     /// CBR 128k at 44.1 kHz via ezcd-cli (the xfi 288k variant; the stream
-    /// then decodes natively at 44.1 kHz). Requires `mid_codec == Xhe`.
+    /// then decodes natively at 44.1 kHz, and the top band is bandlimited
+    /// at the 22.05 kHz output Nyquist before the SSB shift — see
+    /// [`TopChain`]). Requires `mid_codec == Xhe`.
     pub hf_codec: sena_core::HfCodec,
     /// Value passed through to the opusenc-senav mid encode as
     /// `AUDIFF_TOPBAND_STEREO` (kbps, unmodified). None = knob off.
@@ -253,7 +255,10 @@ fn rail_layout(cfg: &EncoderConfig) -> Vec<RailRole> {
     if !cfg.three_track {
         vec![RailRole::Hf]
     } else if cfg.mid_codec == sena_core::MidCodec::Xhe {
-        vec![RailRole::MidXhe44, RailRole::Hf]
+        match cfg.hf_codec {
+            sena_core::HfCodec::Xhe => vec![RailRole::MidXhe44, RailRole::HfXhe44],
+            sena_core::HfCodec::Opus => vec![RailRole::MidXhe44, RailRole::Hf],
+        }
     } else {
         vec![RailRole::Mid, RailRole::Hf]
     }
@@ -424,9 +429,14 @@ impl Drop for PipedSet {
 /// does all the work.
 /// Three-track top-band chain: the 12000 Hz second split, the SSB
 /// down-shift to baseband and the 48k->16k downsample exist together or
-/// not at all.
+/// not at all. The xHE top (44.1 kHz output) additionally bandlimits the
+/// top branch at the 22.05 kHz output Nyquist before the shift: the rail
+/// could otherwise carry source content up to 24 kHz, which the decode-side
+/// shift-up at 44.1 kHz would fold back onto 20.1..22.05 kHz. (The Opus
+/// top needs no filter: its 16 kHz rail bandlimits at 20 kHz by itself.)
 struct TopChain {
     split: sena_dsp::CrossoverStream,
+    bandlimit: Option<sena_dsp::FirStream>,
     shift: sena_dsp::ShiftStream,
     rs: sena_dsp::StreamResampler,
 }
@@ -463,10 +473,18 @@ impl Pipeline {
         let split_main = sena_dsp::CrossoverStream::new(cfg.profile.crossover_hz());
         // Three-track layout: split the 600 Hz-high band again at 12000 Hz
         // and carry the top band SSB-shifted down to baseband, resampled to
-        // its stream rate: 16 kHz (Opus top) or 44.1 kHz (xHE top — the
-        // 13 kHz-passband kernel covers the 0-8 kHz shifted band).
+        // its stream rate: 16 kHz (Opus top; the shifted band is 0..8 kHz)
+        // or 44.1 kHz (xHE top, shifted band 0..12 kHz — the 13 kHz-passband
+        // kernel covers it, and the bandlimit FIR first caps the band at
+        // the 22.05 kHz output Nyquist, i.e. 10.05 kHz baseband).
         let top = cfg.three_track.then(|| TopChain {
             split: sena_dsp::CrossoverStream::new(sena_core::HF_SPLIT_HZ),
+            bandlimit: (cfg.hf_codec == sena_core::HfCodec::Xhe).then(|| {
+                sena_dsp::FirStream::new(sena_dsp::lowpass_taps(
+                    sena_core::XFI_TOP_BANDLIMIT_HZ,
+                    1000.0,
+                ))
+            }),
             shift: sena_dsp::ShiftStream::down(sena_core::HF_SPLIT_HZ, SAMPLE_RATE),
             rs: match cfg.hf_codec {
                 sena_core::HfCodec::Xhe => sena_dsp::StreamResampler::new_with_passband(
@@ -654,6 +672,7 @@ impl Pipeline {
                         &high,
                         ch,
                         &mut top.split,
+                        &mut top.bandlimit,
                         &mut top.shift,
                         &mut top.rs,
                         tilt,
@@ -725,14 +744,22 @@ impl Pipeline {
         let high_in: Vec<f64> = high_a.iter().chain(high_b.iter()).cloned().collect();
         if let Some(top) = self.top.as_mut() {
             // Three-track tail: split the high band at 12000 Hz, tilt and
-            // pad the mid band; shift the top band to baseband, resample
-            // to 16 kHz and pad.
+            // pad the mid band; bandlimit the top band to the output
+            // Nyquist (xHE top only), shift it to baseband, resample to
+            // its rail rate and pad. The bandlimit is a zero-phase
+            // FirStream, so the shift/resample timeline accounting is
+            // unchanged; its finish tail is flushed through the shift.
             st.begin();
             let (mid_a, top_a) = top.split.push(&high_in, ch);
             let (mid_b, top_b) = top.split.finish(ch);
             let top_s = {
-                let mut v = top.shift.push(&top_a, ch);
-                v.extend(top.shift.push(&top_b, ch));
+                let (ta, tb, tl) = match top.bandlimit.as_mut() {
+                    Some(f) => (f.push(&top_a, ch), f.push(&top_b, ch), f.finish(ch)),
+                    None => (top_a, top_b, Vec::new()),
+                };
+                let mut v = top.shift.push(&ta, ch);
+                v.extend(top.shift.push(&tb, ch));
+                v.extend(top.shift.push(&tl, ch));
                 v.extend(top.shift.finish(ch));
                 v
             };
@@ -943,14 +970,16 @@ fn lf_branch(
 }
 
 /// Three-track HF branch: 12000 Hz split (the tilt, if any, shapes the mid
-/// band only) -> PRE_GAIN -> mid write; the top band is SSB-shifted down to
-/// baseband and resampled to 16 kHz before its (PRE_GAIN) write. Returns
-/// its (split, write) elapsed times through `t`.
+/// band only) -> PRE_GAIN -> mid write; the top band is bandlimited to the
+/// output Nyquist (xHE top only), SSB-shifted down to baseband and
+/// resampled to its rail rate (16 kHz Opus / 44.1 kHz xHE) before its
+/// (PRE_GAIN) write. Returns its (split, write) elapsed times through `t`.
 #[allow(clippy::too_many_arguments)]
 fn hf_branch3(
     high: &[f64],
     ch: usize,
     split_hf: &mut sena_dsp::CrossoverStream,
+    bandlimit: &mut Option<sena_dsp::FirStream>,
     shift_hf: &mut sena_dsp::ShiftStream,
     top_rs: &mut sena_dsp::StreamResampler,
     tilt: &mut Option<sena_dsp::FirStream>,
@@ -961,6 +990,10 @@ fn hf_branch3(
 ) -> Result<(), Error> {
     let t0 = std::time::Instant::now();
     let (mid, top) = split_hf.push(high, ch);
+    let top = match bandlimit.as_mut() {
+        Some(f) => f.push(&top, ch),
+        None => top,
+    };
     let top16 = if top.is_empty() {
         top
     } else {
@@ -1752,6 +1785,91 @@ mod tests {
             assert!((sum_l - high[i * 2]).abs() < 1e-4, "frame {i} L");
             assert!((sum_r - high[i * 2 + 1]).abs() < 1e-4, "frame {i} R");
         }
+        let _ = std::fs::remove_dir_all(&wd);
+    }
+
+    /// The xHE top rail (44.1 kHz output) must not carry source content
+    /// above the 22.05 kHz output Nyquist: the decode-side shift-up at
+    /// 44.1 kHz would fold it, mirrored, onto 20.1..22.05 kHz at full
+    /// amplitude (the Opus top's 16 kHz rail self-limits at 20 kHz; the
+    /// 44.1 kHz rail needed the explicit bandlimit). Drives the real
+    /// streaming pipeline in dump-rails mode and probes the coded
+    /// baseband: 18 kHz -> 6 kHz must pass; 22.4 kHz -> 10.4 kHz and
+    /// 23.5 kHz -> 11.5 kHz must be gone.
+    #[test]
+    fn xhe_top_rail_drops_above_output_nyquist() {
+        let rate = 48000u32;
+        let frames = rate as usize * 2;
+        let data_len = frames * 4usize;
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes());
+        w.extend_from_slice(&2u16.to_le_bytes());
+        w.extend_from_slice(&rate.to_le_bytes());
+        w.extend_from_slice(&(rate * 4).to_le_bytes());
+        w.extend_from_slice(&4u16.to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(data_len as u32).to_le_bytes());
+        for i in 0..frames {
+            let t = i as f64 / rate as f64;
+            let v = 0.30 * (2.0 * std::f64::consts::PI * 18000.0 * t).cos()
+                + 0.25 * (2.0 * std::f64::consts::PI * 22400.0 * t).cos()
+                + 0.25 * (2.0 * std::f64::consts::PI * 23500.0 * t).cos();
+            w.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+            w.extend_from_slice(&((v * 0.7 * 32767.0) as i16).to_le_bytes());
+        }
+        let wd = std::env::temp_dir().join(format!("sena-enc-xhehf-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&wd);
+        std::fs::create_dir_all(&wd).unwrap();
+        let cfg = EncoderConfig {
+            profile: Profile::At600,
+            total_kbps: 288,
+            use_senav: false,
+            three_track: true,
+            mid_codec: sena_core::MidCodec::Xhe,
+            hf_codec: sena_core::HfCodec::Xhe,
+            topband_kbps: None,
+            exhale: "/nonexistent/exhale",
+            opusenc: "/nonexistent/opusenc",
+            ezcd_cli: None,
+            workdir: &wd,
+            workdir_fallback: None,
+            cleanup: None,
+            hf_tilt_pct: None,
+        };
+        unsafe { std::env::set_var("SENAENC_DUMP_RAILS", "1") };
+        let mut bytes = &w[..];
+        let out = wd.join("out.sena");
+        let outcome = encode_stream(&cfg, &mut bytes, &out).unwrap();
+        let (hf, ch, hf_rate) = wav::read_f64(&outcome.workdir.join("hf44.wav")).unwrap();
+        assert_eq!((ch, hf_rate), (2, sena_core::XFI_MID_RATE));
+        let mag = |f: f64| -> f64 {
+            let w0 = 2.0 * std::f64::consts::PI * f / 44100.0;
+            let c = 2.0 * w0.cos();
+            let (mut sp, mut s1, mut s2) = (0.0f64, 0.0f64, 0.0f64);
+            let mut n = 0usize;
+            // settled region: skip the first 1 s (Hilbert + resampler
+            // tails) and measure the next half second
+            for &v in hf.iter().skip(44_100 * ch).take(22_050 * ch).step_by(ch) {
+                sp = v + c * s1 - s2;
+                s2 = s1;
+                s1 = sp;
+                n += 1;
+            }
+            (s1 * s1 + s2 * s2 - c * s1 * s2).sqrt() / n as f64
+        };
+        let p_pass = mag(6000.0);
+        let p_224 = mag(10400.0);
+        let p_235 = mag(11500.0);
+        // Goertzel magnitude of a full-rate sine is A/2: the 0.30 tone at
+        // PRE_GAIN reads ~0.0946.
+        assert!(p_pass > 0.08, "18 kHz pass tone missing from the rail: {p_pass}");
+        assert!(p_224 < 1e-3 * p_pass, "22.4 kHz fold leak {p_224} vs {p_pass}");
+        assert!(p_235 < 1e-3 * p_pass, "23.5 kHz fold leak {p_235} vs {p_pass}");
         let _ = std::fs::remove_dir_all(&wd);
     }
 }

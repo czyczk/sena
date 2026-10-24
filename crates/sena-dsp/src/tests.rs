@@ -555,6 +555,88 @@ fn crossover_12000_no_ssb_foldover() {
     }
 }
 
+/// The 44.1 kHz-output top-band bandlimit: flat through the passband and
+/// deep stopband from the 22.05 kHz output Nyquist.
+#[test]
+fn lowpass_taps_bandlimit_response() {
+    let h = lowpass_taps(22050.0, 1000.0);
+    assert_eq!(h.len() % 2, 1);
+    let resp = |f: f64| -> f64 {
+        let w = 2.0 * std::f64::consts::PI * f / 48000.0;
+        let mut re = 0.0;
+        let mut im = 0.0;
+        for (k, &t) in h.iter().enumerate() {
+            re += t * (w * k as f64).cos();
+            im -= t * (w * k as f64).sin();
+        }
+        (re * re + im * im).sqrt()
+    };
+    for f in [12000.0, 16000.0, 20000.0, 21000.0] {
+        let g = resp(f);
+        assert!((g - 1.0).abs() < 5e-3, "passband at {f}: {g}");
+    }
+    for f in [22050.0, 22500.0, 23000.0, 23500.0, 24000.0] {
+        let g = resp(f);
+        assert!(g < 1e-3, "stopband at {f}: {g}");
+    }
+}
+
+/// Regression pin for the 44.1 kHz-output top band (xHE top): source
+/// content above the 22.05 kHz output Nyquist is unrepresentable and must
+/// be dropped at encode — the decode-side shift-up at 44.1 kHz would
+/// otherwise fold it, mirrored, onto 20.1..22.05 kHz at full amplitude.
+/// The bandlimit FIR on the top branch (before the SSB shift) suppresses
+/// it below the codec noise floor.
+#[test]
+fn xhe_top_chain_drops_above_output_nyquist() {
+    let n = 48_000usize * 2;
+    let fc = 12000.0;
+    let mut x = vec![0.0; n * 2];
+    for (f, a) in [(18000.0, 0.30), (20000.0, 0.20), (22400.0, 0.25), (23500.0, 0.25)] {
+        for i in 0..n {
+            let v = a * (2.0 * std::f64::consts::PI * f * i as f64 / 48000.0).cos();
+            x[i * 2] += v;
+            x[i * 2 + 1] += 0.7 * v;
+        }
+    }
+    // Encode chain (the sena-enc TopChain, HfCodec::Xhe arm): split ->
+    // bandlimit -> shift down -> 48k->44.1k (13 kHz passband).
+    let (_low, top) = split(&x, 2, fc);
+    let mut bl_f = FirStream::new(lowpass_taps(22050.0, 1000.0));
+    let mut bl = Vec::new();
+    for chunk in top.chunks(48_000) {
+        bl.extend(bl_f.push(chunk, 2));
+    }
+    bl.extend(bl_f.finish(2));
+    let down = shift_down(&bl, 2, fc, 48000);
+    let bb = Resampler::new_with_passband(48000, 44100, 13000.0).process(&down, 2);
+    // Decode side: identity lane + shift-up at 44.1 kHz.
+    let back = shift_up(&bb, 2, fc, 44100);
+    let skip = HILBERT_DELAY + 1000;
+    let m = 1 << 15;
+    let mag = |y: &[f64], fr: f64| -> f64 {
+        // Quadrature correlation at 44.1 kHz: exact at any f. A source tone
+        // above Nyquist is indistinguishable from its mirror 44100-f, which
+        // is where the fold is measured.
+        let w0 = 2.0 * std::f64::consts::PI * fr / 44100.0;
+        let mut re = 0.0;
+        let mut im = 0.0;
+        for k in 0..m {
+            re += y[(skip + k) * 2] * (w0 * k as f64).cos();
+            im -= y[(skip + k) * 2] * (w0 * k as f64).sin();
+        }
+        2.0 * (re * re + im * im).sqrt() / m as f64
+    };
+    let p18 = mag(&back, 18000.0);
+    let p20 = mag(&back, 20000.0);
+    assert!((p18 - 0.30).abs() < 0.01, "18 kHz pass tone: {p18}");
+    assert!((p20 - 0.20).abs() < 0.01, "20 kHz pass tone: {p20}");
+    let f224 = mag(&back, 44100.0 - 22400.0);
+    let f235 = mag(&back, 44100.0 - 23500.0);
+    assert!(f224 < 1e-4, "22.4 kHz fold: {f224} (pass ref {p18})");
+    assert!(f235 < 1e-4, "23.5 kHz fold: {f235} (pass ref {p18})");
+}
+
 /// Chunk-fed ShiftStream must equal the batch shift_down.
 #[test]
 fn shift_stream_matches_batch() {

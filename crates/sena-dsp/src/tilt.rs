@@ -6,6 +6,41 @@ use rustfft::num_complex::Complex64;
 /// The tilt design sample rate: the knot table tops out at 24 kHz.
 const TILT_DESIGN_FS: f64 = 48000.0;
 
+/// Windowed-sinc low-pass design at the Sena design rate of 48 kHz
+/// (Kaiser beta 9 via [`crate::window::kaiser_window`], odd length, linear
+/// phase, DC gain 1) — the same construction as the resampler prototype
+/// and the frozen crossover tables. `stop_hz` is the first stopband
+/// frequency; the transition band is `trans_hz` wide directly below it
+/// (cutoff at stop_hz - trans_hz/2, passband flat through stop_hz -
+/// trans_hz). The tap count follows the resampler's house rule
+/// (12*fs/trans, rounded up to odd), ~2x over the Kaiser beta-9 length
+/// estimate, so the stopband measures ~-90 dB.
+pub fn lowpass_taps(stop_hz: f64, trans_hz: f64) -> Vec<f64> {
+    const FS: f64 = 48000.0;
+    assert!(stop_hz > trans_hz && trans_hz > 0.0, "bad lowpass spec");
+    let fc = stop_hz - trans_hz / 2.0;
+    let taps = ((FS * 12.0 / trans_hz).ceil() as usize) | 1;
+    let d = (taps - 1) / 2;
+    let win = crate::window::kaiser_window(taps);
+    let mut h: Vec<f64> = (0..taps)
+        .map(|i| {
+            let x = 2.0 * fc * (i as f64 - d as f64) / FS;
+            let sinc = if x == 0.0 {
+                1.0
+            } else {
+                (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+            };
+            sinc * win[i]
+        })
+        .collect();
+    let dc: f64 = h.iter().sum();
+    for v in h.iter_mut() {
+        *v /= dc;
+    }
+    h
+}
+
+
 /// Reference tilt shape: (frequency Hz, gain dB) knots, linearly
 /// interpolated. Flat below ~1.9 kHz, then a slow fall of a couple of dB.
 pub(crate) const TILT_KNOTS: &[(f64, f64)] = &[
