@@ -14,7 +14,7 @@ members = [
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100"
 
 [workspace.dependencies]
 sena-core = { path = "crates/sena-core" }
@@ -27,7 +27,7 @@ fs2 = "0.4"
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 opus-decoder = { path = "../ropus/crates/opus-decoder", default-features = false }
-sha2 = "0.10"
+sha2 = "0.11"
 rxaac-dec-lib = { path = "../rxaac-dec/crates/rxaac-dec-lib" }
 
 # Release binaries (senaenc/senadec CLIs and the sena-dec staticlib linked
