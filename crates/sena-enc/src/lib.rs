@@ -75,6 +75,11 @@ pub struct EncoderConfig<'a> {
     /// at the 22.05 kHz output Nyquist before the SSB shift — see
     /// [`TopChain`]). Requires `mid_codec == Xhe`.
     pub hf_codec: sena_core::HfCodec,
+    /// Encode the xHE rails with the equal-tier VBR instead of CBR
+    /// ([`sena_core::xfi_vbr_quality`] of their nominal allotment — tier 4
+    /// = 128k for both the mid and the 288k top). Encode-side rate control
+    /// only: the profile, ES layout and decode path are unchanged.
+    pub xfi_vbr: bool,
     /// Value passed through to the opusenc-senav mid encode as
     /// `AUDIFF_TOPBAND_STEREO` (kbps, unmodified). None = knob off.
     pub topband_kbps: Option<u32>,
@@ -1090,7 +1095,12 @@ fn build_codec_commands(
             })?;
             let win_host = needs_windows_paths(ezcd_path);
             let mid_m4a_arg = cli_path(&mid_m4a, win_host)?;
-            let c = ezcd_cmd(ezcd_path, sena_core::XFI_MID_KBPS, &mid_m4a_arg);
+            let c = ezcd_cmd(
+                ezcd_path,
+                sena_core::XFI_MID_KBPS,
+                cfg.xfi_vbr,
+                &mid_m4a_arg,
+            );
             pipes.push((RailRole::MidXhe44, "ezcd-cli(mid)", c));
         } else {
             opus_mid.arg("-").arg(&mid_ogg);
@@ -1104,8 +1114,8 @@ fn build_codec_commands(
     }
     // Three-track top-band encode: Opus pipe (tiered hf nominal 96-127k;
     // the topband-stereo knob is never armed for it) or, at the xfi 288k
-    // point, the FhG-IIS CBR 128k @44.1 kHz pipe (same invocation shape as
-    // the xfi mid).
+    // point, the FhG-IIS 128k @44.1 kHz pipe (CBR, or equal-tier VBR under
+    // --enable-xfi-vbr; same invocation shape as the xfi mid).
     if cfg.three_track {
         match cfg.hf_codec {
             sena_core::HfCodec::Opus => {
@@ -1120,7 +1130,7 @@ fn build_codec_commands(
                 let win_host = needs_windows_paths(ezcd_path);
                 let hf_m4a = wd.join("hf.m4a");
                 let hf_m4a_arg = cli_path(&hf_m4a, win_host)?;
-                let c = ezcd_cmd(ezcd_path, rail_kbps, &hf_m4a_arg);
+                let c = ezcd_cmd(ezcd_path, rail_kbps, cfg.xfi_vbr, &hf_m4a_arg);
                 pipes.push((RailRole::HfXhe44, "ezcd-cli(hf)", c));
             }
         }
@@ -1128,19 +1138,25 @@ fn build_codec_commands(
     Ok(pipes)
 }
 
-/// ezcd-cli xHE-AAC CBR invocation shared by the xfi mid and top-band
-/// encodes: same encoder, mode, and 44.1 kHz rate; only bitrate and output
-/// path differ.
-fn ezcd_cmd(ezcd_path: &str, kbps: u32, out_arg: &str) -> Command {
+/// ezcd-cli xHE-AAC invocation shared by the xfi mid and top-band encodes:
+/// same encoder and 44.1 kHz rate; only the rate control, nominal and
+/// output path differ. CBR passes the nominal kbps; `vbr` switches to the
+/// equal-tier ezcd quality ([`sena_core::xfi_vbr_quality`], tier 4 = 128k
+/// for both xHE rails) and does not pass `--bitrate` (the tier implies it).
+fn ezcd_cmd(ezcd_path: &str, kbps: u32, vbr: bool, out_arg: &str) -> Command {
     let mut c = Command::new(ezcd_path);
-    c.arg("encode")
-        .arg("--encoder")
-        .arg("xhe-aac-fhg-iis")
-        .arg("--mode")
-        .arg("cbr")
-        .arg("--bitrate")
-        .arg(kbps.to_string())
-        .arg("--sample-rate")
+    c.arg("encode").arg("--encoder").arg("xhe-aac-fhg-iis");
+    if vbr {
+        let q = sena_core::xfi_vbr_quality(kbps)
+            .expect("xHE rail nominal is a defined VBR tier");
+        c.arg("--mode").arg("vbr").arg("--quality").arg(q.to_string());
+    } else {
+        c.arg("--mode")
+            .arg("cbr")
+            .arg("--bitrate")
+            .arg(kbps.to_string());
+    }
+    c.arg("--sample-rate")
         .arg(sena_core::XFI_MID_RATE.to_string())
         .arg("--resample")
         .arg("off")
@@ -1602,6 +1618,7 @@ mod tests {
             three_track,
             mid_codec: sena_core::MidCodec::Opus,
             hf_codec: sena_core::HfCodec::Opus,
+            xfi_vbr: false,
             topband_kbps: None,
             exhale: "/nonexistent/exhale",
             opusenc: "/nonexistent/opusenc",
@@ -1832,6 +1849,7 @@ mod tests {
             three_track: true,
             mid_codec: sena_core::MidCodec::Xhe,
             hf_codec: sena_core::HfCodec::Xhe,
+            xfi_vbr: false,
             topband_kbps: None,
             exhale: "/nonexistent/exhale",
             opusenc: "/nonexistent/opusenc",
@@ -1871,5 +1889,28 @@ mod tests {
         assert!(p_224 < 1e-3 * p_pass, "22.4 kHz fold leak {p_224} vs {p_pass}");
         assert!(p_235 < 1e-3 * p_pass, "23.5 kHz fold leak {p_235} vs {p_pass}");
         let _ = std::fs::remove_dir_all(&wd);
+    }
+
+    /// The ezcd-cli invocation: CBR carries the nominal kbps; the VBR
+    /// switch carries the equal-tier quality (tier 4 = 128k) and no
+    /// `--bitrate`. Both keep the 44.1 kHz / no-internal-resample contract.
+    #[test]
+    fn ezcd_cmd_rate_modes() {
+        let args = |c: Command| -> String {
+            c.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            args(ezcd_cmd("ezcd-cli", 128, false, "mid.m4a")),
+            "encode --encoder xhe-aac-fhg-iis --mode cbr --bitrate 128 \
+             --sample-rate 44100 --resample off -o mid.m4a -"
+        );
+        assert_eq!(
+            args(ezcd_cmd("ezcd-cli", 128, true, "mid.m4a")),
+            "encode --encoder xhe-aac-fhg-iis --mode vbr --quality 4 \
+             --sample-rate 44100 --resample off -o mid.m4a -"
+        );
     }
 }

@@ -17,14 +17,18 @@ Workspace crates:
 ## senaenc command line
 
 ```text
-senaenc [--profile 300o|600o|300xfi|600xfi] [--opus-original|--opus-senav] [--bypass-recommendations] <bitrate_kbps> <in.wav|-> <out.sena>
+senaenc [--profile 300o|600o|300xfi|600xfi] [--enable-xfi-vbr] [--opus-original|--opus-senav] [--bypass-recommendations] <bitrate_kbps> <in.wav|-> <out.sena>
 ```
 
 Profile names follow `<lf split Hz><mid codec>`: `300o`/`600o` = Opus mid
 (bare `300`/`600` still accepted); `300xfi`/`600xfi` = the "xfi" family:
 Fraunhofer-IIS xHE-AAC CBR 128k @ 44.1 kHz mid (via ezcd-cli), always the
 three-track layout, nominal totals 256-288k only (everything above 256k
-feeds the top band: 96k at 256k .. 128k at 288k). The LF rail (exhale) is
+feeds the top band: 96k at 256k .. 128k at 288k). `--enable-xfi-vbr`
+switches the xHE rails (the mid, and the 12 kHz+ top at 288k) from CBR to
+their equal-tier VBR (ezcd-cli quality 4 = 128k nominal, 44.1 kHz); it is
+encode-side rate control only — profile, ES layout and decode path are
+unchanged, and it takes no value. The LF rail (exhale) is
 identical in both families. The FhG core's finalize stage (in-band
 loudness/peak metadata) requires every f32 sample in the closed interval
 [-1, 1] — exactly +/-1.0 passes, one ULP above fails

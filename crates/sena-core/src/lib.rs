@@ -170,8 +170,9 @@ pub fn account3(total_kbps: u32, profile: Profile) -> Option<(u32, u32, u32)> {
 
 /// Decode-relevant identity of the mid-layer codec, carried in the ES
 /// header. The encoder recipe behind a non-Opus mid (e.g. Fraunhofer IIS
-/// xHE-AAC CBR 128k via ezcd-cli) is an encode-side detail and is
-/// deliberately not stored: any xHE-AAC mid decodes the same way.
+/// xHE-AAC 128k via ezcd-cli — CBR, or the equal-tier VBR with senaenc
+/// `--enable-xfi-vbr`) is an encode-side detail and is deliberately not
+/// stored: any xHE-AAC mid decodes the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MidCodec {
     Opus,
@@ -241,16 +242,34 @@ impl HfCodec {
 /// The top band is Opus at 96-127k for nominal totals 256-287k; at 288k it
 /// switches to Fraunhofer-IIS xHE-AAC CBR 128k at 44.1 kHz and the whole
 /// stream's output rate becomes 44.1 kHz (no lane exceeds that rate, so no
-/// upsampling). Always three-track; nominal totals are continuous, with
-/// everything above the minimum feeding the top band (the LF deduction is
-/// independent of the hf allotment; any slack stays unallocated).
+/// upsampling). The encoder's VBR switch (senaenc `--enable-xfi-vbr`)
+/// replaces CBR on the xHE rails with the equal-tier VBR
+/// ([`xfi_vbr_quality`]) — an encode-side rate-control choice with no
+/// profile or bitstream identity change. Always three-track; nominal
+/// totals are continuous, with everything above the minimum feeding the
+/// top band (the LF deduction is independent of the hf allotment; any
+/// slack stays unallocated).
 pub const XFI_MIN_TOTAL_KBPS: u32 = 256;
 pub const XFI_MAX_TOTAL_KBPS: u32 = 288;
 pub const XFI_MID_KBPS: u32 = 128;
-/// Stream rate of the xHE-AAC mid layer (encoder-enforced, CBR), and of
+/// Stream rate of the xHE-AAC mid layer (encoder-enforced), and of
 /// the xHE-AAC top band (and therefore of the whole decoded output) at the
 /// 288k nominal.
 pub const XFI_MID_RATE: u32 = 44100;
+
+/// ezcd-cli xHE-AAC VBR stereo quality tiers (the encm_xheaacf DLL rate
+/// table): tier 0..6 = 24/40/64/96/128/192/256 kbit/s nominal, all at
+/// 48/44.1 kHz. The xfi VBR switch is not user-parameterized: each xHE
+/// rail uses the tier matching its existing nominal allotment, so the mid
+/// (always 128k) and the xHE top (128k at the 288k point) both resolve to
+/// tier 4. Returns `None` for a nominal that is not a defined tier.
+pub fn xfi_vbr_quality(nominal_kbps: u32) -> Option<u32> {
+    const TIERS_KBPS: [u32; 7] = [24, 40, 64, 96, 128, 192, 256];
+    TIERS_KBPS
+        .iter()
+        .position(|&k| k == nominal_kbps)
+        .map(|i| i as u32)
+}
 
 /// xfi-family top-band codec selection: FhG-IIS xHE-AAC at the 288k
 /// nominal (where the hf allotment reaches 128k), Opus below it.
@@ -380,6 +399,19 @@ mod tests {
         assert_eq!(account3_xfi(288, Profile::At300), Some((24, 128, 128)));
         assert_eq!(account3_xfi(255, Profile::At600), None);
         assert_eq!(account3_xfi(289, Profile::At600), None);
+    }
+    #[test]
+    fn xfi_vbr_tier() {
+        // ezcd-cli stereo VBR tiers 0..6 = 24/40/64/96/128/192/256k.
+        for (kbps, tier) in [(24, 0), (40, 1), (64, 2), (96, 3), (128, 4), (192, 5), (256, 6)] {
+            assert_eq!(xfi_vbr_quality(kbps), Some(tier));
+        }
+        // Both xHE rails sit at the 128k tier: the mid always, the top at
+        // the 288k point where it switches to xHE.
+        assert_eq!(xfi_vbr_quality(XFI_MID_KBPS), Some(4));
+        assert_eq!(xfi_vbr_quality(xfi_hf_kbps(XFI_MAX_TOTAL_KBPS)), Some(4));
+        assert_eq!(xfi_vbr_quality(0), None);
+        assert_eq!(xfi_vbr_quality(112), None);
     }
     #[test]
     fn profile_tags() {

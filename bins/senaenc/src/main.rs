@@ -25,8 +25,9 @@ struct Cli {
 
     /// Encoding profile: <LF split Hz><mid codec>. 300o/600o = Opus mid
     /// (bare 300/600 still accepted); 300xfi/600xfi = Fraunhofer-IIS
-    /// xHE-AAC CBR 128k @ 44.1 kHz mid via ezcd-cli (always three-track;
-    /// totals 256-288k only, extras feed the top band 96k->128k).
+    /// xHE-AAC 128k @ 44.1 kHz mid via ezcd-cli (always three-track;
+    /// totals 256-288k only, extras feed the top band 96k->128k; CBR
+    /// unless --enable-xfi-vbr).
     #[arg(long, default_value = "600o", value_parser = parse_profile, value_name = "PROFILE")]
     profile: (Profile, MidCodec),
 
@@ -49,6 +50,14 @@ struct Cli {
     /// reference curve; 0 = off; default off).
     #[arg(long, value_parser = parse_tilt, value_name = "0-100")]
     hf_tilt: Option<f64>,
+
+    /// Enable xHE-AAC VBR on the xfi family's xHE rails (the mid, and the
+    /// 12 kHz+ top at 288k): the equal-tier VBR (ezcd-cli quality 4 =
+    /// 128k nominal) replaces CBR 128k. Encode-side rate control only —
+    /// profile, bitstream layout and decode path are unchanged. Requires
+    /// an xfi profile; takes no value.
+    #[arg(long)]
+    enable_xfi_vbr: bool,
 
     /// Parent dir for the spool workdir (e.g. a RAM disk like Z:\);
     /// falls back to the system temp dir when missing or full. Workdirs
@@ -346,6 +355,13 @@ fn main() {
     };
 
     let xfi = mid_codec == MidCodec::Xhe;
+    if cli.enable_xfi_vbr && !xfi {
+        eprintln!(
+            "error: --enable-xfi-vbr requires an xfi profile (--profile 300xfi | 600xfi); \
+             the Opus-mid families have no xHE rails"
+        );
+        std::process::exit(2);
+    }
     if xfi && !(XFI_MIN_TOTAL_KBPS..=XFI_MAX_TOTAL_KBPS).contains(&kbps) {
         eprintln!(
             "error: the xfi profile family (Fraunhofer IIS xHE-AAC mid) accepts only              {XFI_MIN_TOTAL_KBPS}-{XFI_MAX_TOTAL_KBPS} kbit/s; requested {kbps}k"
@@ -444,19 +460,21 @@ fn main() {
     };
     if three_track {
         if xfi {
+            let mid_mode = if cli.enable_xfi_vbr { "VBR" } else { "CBR" };
             let top_desc = match hf_codec {
-                sena_core::HfCodec::Xhe => "FhG-IIS xHE top".to_string(),
+                sena_core::HfCodec::Xhe => format!("FhG-IIS xHE top {mid_mode}"),
                 sena_core::HfCodec::Opus => format!(
                     "Opus top ({})",
                     if use_senav { "opusenc-senav" } else { "opusenc (original)" }
                 ),
             };
             eprintln!(
-                "senaenc: profile @{}  total {}k -> xHE-AAC {}k (deducted) + FhG-IIS xHE mid {}k CBR@44.1kHz (600 Hz..12 kHz) + {} {}k (12 kHz+) [{}]",
+                "senaenc: profile @{}  total {}k -> xHE-AAC {}k (deducted) + FhG-IIS xHE mid {}k {}@44.1kHz (600 Hz..12 kHz) + {} {}k (12 kHz+) [{}]",
                 profile.crossover_hz(),
                 kbps,
                 xhe_k,
                 mid_k,
+                mid_mode,
                 top_desc,
                 xfi_hf_kbps(kbps),
                 three_track_tag(profile, mid_codec, hf_codec),
@@ -601,6 +619,7 @@ fn main() {
         three_track,
         mid_codec,
         hf_codec,
+        xfi_vbr: cli.enable_xfi_vbr,
         topband_kbps,
         exhale: &exhale,
         opusenc: &opusenc,
