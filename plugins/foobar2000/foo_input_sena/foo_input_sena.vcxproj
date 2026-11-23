@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- synchronization.lib: Rust 1.100.0's std references WaitOnAddress /
+       WakeByAddressSingle / WakeByAddressAll as plain __imp_ imports (no
+       self-contained raw-dylib import descriptor; rust-lang/rust#165915).
+       A static Rust lib does not carry its system-library dependencies, so
+       the MSVC link must supply synchronization.lib (the only SDK lib that
+       defines them, for all three architectures). -->
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Release|Win32">
       <Configuration>Release</Configuration>
@@ -67,7 +73,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(SENA_LIB_DIR)\$(Platform);$(FOOBAR_SDK)\foobar2000\shared;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>foobar2000_SDK.lib;pfc.lib;foobar2000_component_client.lib;shared-Win32.lib;sena_dec.lib;kernel32.lib;user32.lib;advapi32.lib;ole32.lib;shell32.lib;ws2_32.lib;ntdll.lib;userenv.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>foobar2000_SDK.lib;pfc.lib;foobar2000_component_client.lib;shared-Win32.lib;sena_dec.lib;synchronization.lib;kernel32.lib;user32.lib;advapi32.lib;ole32.lib;shell32.lib;ws2_32.lib;ntdll.lib;userenv.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -90,7 +96,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(SENA_LIB_DIR)\$(Platform);$(FOOBAR_SDK)\foobar2000\shared;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>foobar2000_SDK.lib;pfc.lib;foobar2000_component_client.lib;shared-x64.lib;sena_dec.lib;kernel32.lib;user32.lib;advapi32.lib;ole32.lib;shell32.lib;ws2_32.lib;ntdll.lib;userenv.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>foobar2000_SDK.lib;pfc.lib;foobar2000_component_client.lib;shared-x64.lib;sena_dec.lib;synchronization.lib;kernel32.lib;user32.lib;advapi32.lib;ole32.lib;shell32.lib;ws2_32.lib;ntdll.lib;userenv.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64EC'">
@@ -113,7 +119,7 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(SENA_LIB_DIR)\$(Platform);$(FOOBAR_SDK)\foobar2000\shared;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>foobar2000_SDK.lib;pfc.lib;foobar2000_component_client.lib;shared-ARM64EC.lib;sena_dec.lib;kernel32.lib;user32.lib;advapi32.lib;ole32.lib;shell32.lib;ws2_32.lib;ntdll.lib;userenv.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>foobar2000_SDK.lib;pfc.lib;foobar2000_component_client.lib;shared-ARM64EC.lib;sena_dec.lib;synchronization.lib;kernel32.lib;user32.lib;advapi32.lib;ole32.lib;shell32.lib;ws2_32.lib;ntdll.lib;userenv.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
