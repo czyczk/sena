@@ -172,6 +172,21 @@ entry: symptom -> root cause -> fix. Companion to
   plugin and the Rust lib ship together (they do, in one package). Keep
   probe and decode info paths filled consistently, and default-construct
   new fields in tests.
+- **The C header is part of the ABI, and the decoder has no size argument.**
+  ABI 3 added `mid_codec` and `hf_codec` to `SenaDecInfo` (Rust writes the
+  full 120 bytes), but the two `sena_dec.h` copies (foobar2000 plugin and
+  ffmpeg plugin) stalled at the old 112-byte struct. Hosts allocated 112
+  bytes on the stack; the decoder's writes at +0x6c/+0x70 landed on the
+  adjacent local — on Windows x64 MSVC that is the /GS stack cookie, so
+  every `decode_seek` died at the epilogue in `__security_check_cookie`
+  (`__fastfail(2)`, FAST_FAIL_STACK_COOKIE_CHECK_FAILURE). x86 and macOS
+  "worked" only because the 4-8 stray bytes hit padding or a harmless
+  neighbour — same UB, no crash by luck.
+- Guard: both headers now carry `_Static_assert`/`static_assert` pins for
+  `sizeof(SenaDecInfo) == 120` and the `mid_codec`/`hf_codec` offsets, and
+  Rust pins the same layout in `crates/sena-dec/src/ffi.rs`. When you add
+  a field, update the Rust struct, **both** headers, the asserts, and
+  rebuild every plugin artifact in the same commit.
 
 ## 32-bit hosts (foobar2000 x86): every FFI path must be memory-bounded
 - Symptom: playback fine, single-file RG scan fine, but a batch scan of 6+

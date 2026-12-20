@@ -103,6 +103,16 @@ pub struct SenaDecInfo {
     pub hf_codec: u32,
 }
 
+// Pin the layout against the C headers (sena_dec.h): the host allocates
+// SenaDecInfo and the decoder writes it field by field with no size
+// argument, so a lagging host struct is a stack overwrite.
+const _: () = {
+    assert!(std::mem::size_of::<SenaDecInfo>() == 120);
+    assert!(std::mem::offset_of!(SenaDecInfo, three_track) == 0x68);
+    assert!(std::mem::offset_of!(SenaDecInfo, mid_codec) == 0x6c);
+    assert!(std::mem::offset_of!(SenaDecInfo, hf_codec) == 0x70);
+};
+
 #[repr(C)]
 pub struct SenaDecReadInfo {
     pub start_frame: u64,

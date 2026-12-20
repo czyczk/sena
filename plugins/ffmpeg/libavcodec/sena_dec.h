@@ -54,7 +54,21 @@ typedef struct {
        average-bitrate displays must use this, not the raw file size. */
     uint64_t audio_span_bytes;
     uint32_t three_track; /* nonzero = three-layer layout (12 kHz+ top band) */
+    uint32_t mid_codec;   /* 0 = Opus, 1 = xHE-AAC */
+    uint32_t hf_codec;    /* 0 = Opus, 1 = xHE-AAC (three-track only) */
 } SenaDecInfo;
+
+/* The decoder writes SenaDecInfo by value with no size argument: a struct
+   that lags the Rust side is a stack overwrite (ABI 3 added mid_codec at
+   0x6c and hf_codec at 0x70, size 120). Keep the layout pinned. */
+#if defined(__cplusplus) || defined(_MSC_VER)
+#define SENA_STATIC_ASSERT(cond, msg) static_assert(cond, msg)
+#else
+#define SENA_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+SENA_STATIC_ASSERT(sizeof(SenaDecInfo) == 120, "SenaDecInfo ABI 3 size mismatch");
+SENA_STATIC_ASSERT(offsetof(SenaDecInfo, mid_codec) == 0x6c, "SenaDecInfo.mid_codec offset mismatch");
+SENA_STATIC_ASSERT(offsetof(SenaDecInfo, hf_codec) == 0x70, "SenaDecInfo.hf_codec offset mismatch");
 
 typedef struct {
     uint64_t start_frame;
