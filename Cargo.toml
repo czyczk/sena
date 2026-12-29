@@ -28,7 +28,7 @@ clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 opus-decoder = { path = "../ropus/crates/opus-decoder", default-features = false }
 sha2 = "0.11"
-rxaac-dec-lib = { path = "../rxaac-dec/crates/rxaac-dec-lib" }
+rxaac-dec-lib = { path = "../rxaac/crates/rxaac-dec-lib" }
 
 # Release binaries (senaenc/senadec CLIs and the sena-dec staticlib linked
 # into the fb2k plugin) are pure compute: enable cross-crate fat LTO and

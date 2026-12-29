@@ -1,6 +1,6 @@
 # External dependency notes: rxaac-dec (xHE-AAC decoder)
 
-Path: `../rxaac-dec`; consumed crate: `rxaac-dec-lib` (common: `rxaac-common`).
+Path: `../rxaac`; consumed crate: `rxaac-dec-lib` (common: `rxaac-common`).
 
 ## Integration contract
 - `UsacDecoder` is an **untrimmed PCM core**: `decode_au(au, &mut pcm)` appends
@@ -41,7 +41,7 @@ Observed rxaac-dec behavior on the bad AU stream:
 warning: LF AU decode error (0): spectrum error
 warning: LF AU decode error (0): spectrum error
 thread 'main' panicked at
-  ../rxaac-dec/crates/rxaac-dec-lib/src/spectrum.rs:179:13:
+  ../rxaac/crates/rxaac-dec-lib/src/spectrum.rs:179:13:
   index out of bounds: the len is 128 but the index is 128
 ```
 
@@ -95,7 +95,7 @@ that frame as silence. For valid streams the fix is bit-exact with C.
   raw AUs to the lib, not M4A files.
 
 ## Reproducibility
-- `../rxaac-dec` now has real git history. Verified rxaac revision:
+- `../rxaac` now has real git history. Verified rxaac revision:
   `0270873ffb08deaaecd26f14dcafd24c4b215da5`
   (`Fix malformed-AU panics: validate channel layout, guard OOB paths`).
 - The Cargo path dependency is still deliberately NOT pinned; when the
@@ -105,7 +105,7 @@ that frame as silence. For valid streams the fix is bit-exact with C.
 - Upstream has fixed the `spectrum.rs` panic: `section_data` now bounds-checks
   the factor buffer and returns `SpectrumError::TooManyScalefactors`; the
   error propagates through `fd_channel_stream` / `decode_frame` / `decode_au`.
-- Verified from the Sena side without touching `../rxaac-dec`:
+- Verified from the Sena side without touching `../rxaac`:
   - `cargo test --workspace` in rxaac-dec (target dir redirected to /tmp):
     all pass, including their regression test
     `usac::tests::malformed_au_never_panics` (leading 0x00/0xff, truncation,
@@ -183,5 +183,5 @@ Keep this recipe for future rxaac updates:
    fail-fast catch is the safety net.
 
 ## Do not modify
-- All issues are recorded here or raised upstream; never edit `../rxaac-dec`
+- All issues are recorded here or raised upstream; never edit `../rxaac`
   from the sena side.
