@@ -5,10 +5,28 @@ use sena_core::{
     TOPBAND_DEFAULT_RANGE, XFI_MAX_TOTAL_KBPS, XFI_MIN_TOTAL_KBPS, XFI_MID_KBPS, account,
     account3, three_track_tag, xfi_hf_kbps,
 };
-use sena_enc::{EncoderConfig, exhale_version, opusenc_version, version_ge};
+use sena_enc::{EncoderConfig, XfiEncoder, exhale_version, opusenc_version, version_ge};
 use std::path::{Path, PathBuf};
 
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+
+/// CLI spelling of the xfi xHE-AAC encoder engine.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum XfiEngineArg {
+    #[value(name = "rxaac-enc-xfi")]
+    RxaacEncXfi,
+    #[value(name = "ezcd-cli")]
+    EzcdCli,
+}
+
+impl From<XfiEngineArg> for XfiEncoder {
+    fn from(v: XfiEngineArg) -> Self {
+        match v {
+            XfiEngineArg::RxaacEncXfi => XfiEncoder::RxaacEncXfi,
+            XfiEngineArg::EzcdCli => XfiEncoder::EzcdCli,
+        }
+    }
+}
 
 /// senaenc: WAV -> .sena encoder CLI.
 #[derive(Parser)]
@@ -25,14 +43,20 @@ struct Cli {
 
     /// Encoding profile: <LF split Hz><mid codec>. 300o/600o = Opus mid
     /// (bare 300/600 still accepted); 300xfi/600xfi = Fraunhofer-IIS
-    /// xHE-AAC 128k @ 44.1 kHz mid via ezcd-cli (always three-track;
+    /// compatible xHE-AAC 128k @ 44.1 kHz mid (always three-track;
     /// totals 256-288k only, extras feed the top band 96k->128k; CBR
     /// unless --enable-xfi-vbr).
     #[arg(long, default_value = "600o", value_parser = parse_profile, value_name = "PROFILE")]
     profile: (Profile, MidCodec),
 
+    /// xHE-AAC encoder engine for xfi profiles (mid, and top at 288k).
+    /// rxaac-enc-xfi (default) needs rxaac-enc-xfi[.exe]; ezcd-cli needs
+    /// ezcd-cli[.exe] or ezcd-cli-portable[.exe], next to senaenc or on PATH.
+    #[arg(long, value_enum, default_value = "rxaac-enc-xfi", value_name = "ENGINE")]
+    encoder_xaac_xfi: XfiEngineArg,
+
     /// Force the stock opusenc build for the Opus rails (default: original
-    /// at totals <= 192k, senav above).
+    /// at Opus-mid totals <= 192k and for the xfi Opus top; senav above).
     #[arg(long, conflicts_with = "opus_senav")]
     opus_original: bool,
     /// Force the SenaV-tuned opusenc build for the Opus rails.
@@ -52,10 +76,10 @@ struct Cli {
     hf_tilt: Option<f64>,
 
     /// Enable xHE-AAC VBR on the xfi family's xHE rails (the mid, and the
-    /// 12 kHz+ top at 288k): the equal-tier VBR (ezcd-cli quality 4 =
-    /// 128k nominal) replaces CBR 128k. Encode-side rate control only —
-    /// profile, bitstream layout and decode path are unchanged. Requires
-    /// an xfi profile; takes no value.
+    /// 12 kHz+ top at 288k): the equal-tier VBR (quality 4 = 128k nominal)
+    /// replaces CBR 128k. Encode-side rate control only — profile,
+    /// bitstream layout and decode path are unchanged. Requires an xfi
+    /// profile; takes no value.
     #[arg(long)]
     enable_xfi_vbr: bool,
 
@@ -90,7 +114,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Check the required encoder tools (exhale, opusenc, ezcd-cli).
+    /// Check the required encoder tools (exhale, opusenc, xfi xHE engines).
     Doctor,
 }
 
@@ -261,7 +285,7 @@ fn doctor() -> i32 {
                     warnings += 1;
                     eprintln!("  [warn] opusenc-senav at {} ({src}): {e}", p.display());
                     eprintln!(
-                        "         impact: treated as absent - automatic senav selection (bitrate > {SENAV_THRESHOLD_KBPS} kbit/s) and --opus-senav will fail."
+                        "         impact: treated as absent - automatic senav selection (Opus-mid totals > {SENAV_THRESHOLD_KBPS} kbit/s) and --opus-senav will fail."
                     );
                 }
             }
@@ -270,10 +294,10 @@ fn doctor() -> i32 {
             warnings += 1;
             eprintln!("  [warn] opusenc-senav not found (optional)");
             eprintln!(
-                "         impact: --opus-senav and automatic senav selection (bitrate > {SENAV_THRESHOLD_KBPS} kbit/s) are unavailable;"
+                "         impact: --opus-senav and automatic senav selection (Opus-mid totals > {SENAV_THRESHOLD_KBPS} kbit/s) are unavailable;"
             );
             eprintln!(
-                "         encoding still works up to {SENAV_THRESHOLD_KBPS} kbit/s (auto) or at any rate with --opus-original."
+                "         Opus-mid encoding still works up to {SENAV_THRESHOLD_KBPS} kbit/s (auto) or at any rate with --opus-original."
             );
             eprintln!(
                 "         fix: optional - put opusenc-senav.exe next to senaenc.exe ({}) or add its folder to PATH",
@@ -282,7 +306,47 @@ fn doctor() -> i32 {
         }
     }
 
-    // ezcd-cli: optional; required only by the xfi profile family
+    // rxaac-enc-xfi: optional; default xfi xHE-AAC encoder engine
+    match finder.find("rxaac-enc-xfi") {
+        Some((p, src)) => {
+            let ok = std::process::Command::new(&p)
+                .arg("-h")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or_else(|e| {
+                    eprintln!("  [warn] cannot run {}: {e}", p.display());
+                    false
+                });
+            if ok {
+                eprintln!(
+                    "  [ok] rxaac-enc-xfi (default xfi engine) ({}, {src})",
+                    p.display()
+                );
+            } else {
+                warnings += 1;
+                eprintln!(
+                    "  [warn] rxaac-enc-xfi at {} ({src}): `-h` failed",
+                    p.display()
+                );
+                eprintln!(
+                    "         impact: the default xfi engine is unavailable (use --encoder-xaac-xfi=ezcd-cli to select ezcd-cli)."
+                );
+            }
+        }
+        None => {
+            warnings += 1;
+            eprintln!("  [warn] rxaac-enc-xfi not found (optional; default xfi engine)");
+            eprintln!(
+                "         impact: the xfi profile family is unavailable unless --encoder-xaac-xfi=ezcd-cli is used (and ezcd-cli is present)."
+            );
+            eprintln!(
+                "         fix: optional - put rxaac-enc-xfi.exe next to senaenc.exe ({}) or add its folder to PATH",
+                finder.exe_dir.display()
+            );
+        }
+    }
+
+    // ezcd-cli: optional; alternative xfi xHE-AAC encoder engine
     match finder.find("ezcd-cli").or_else(|| finder.find("ezcd-cli-portable")) {
         Some((p, src)) => {
             let ok = std::process::Command::new(&p)
@@ -294,17 +358,20 @@ fn doctor() -> i32 {
                     false
                 });
             if ok {
-                eprintln!("  [ok] ezcd-cli (xhe-aac-fhg-iis present) ({}, {src})", p.display());
+                eprintln!(
+                    "  [ok] ezcd-cli (xhe-aac-fhg-iis present, alternative xfi engine) ({}, {src})",
+                    p.display()
+                );
             } else {
                 warnings += 1;
                 eprintln!("  [warn] ezcd-cli at {} ({src}): `encoders` lacks xhe-aac-fhg-iis", p.display());
-                eprintln!("         impact: the xfi profile family is unavailable.");
+                eprintln!("         impact: --encoder-xaac-xfi=ezcd-cli is unavailable.");
             }
         }
         None => {
             warnings += 1;
-            eprintln!("  [warn] ezcd-cli not found (optional; tried ezcd-cli, ezcd-cli-portable)");
-            eprintln!("         impact: the xfi profile family (Fraunhofer IIS xHE-AAC mid) is unavailable.");
+            eprintln!("  [warn] ezcd-cli not found (optional alternative xfi engine; tried ezcd-cli, ezcd-cli-portable)");
+            eprintln!("         impact: only the alternative engine (--encoder-xaac-xfi=ezcd-cli) is unavailable.");
             eprintln!(
                 "         fix: optional - put ezcd-cli.exe or ezcd-cli-portable.exe next to senaenc.exe ({}) or add its folder to PATH",
                 finder.exe_dir.display()
@@ -355,6 +422,7 @@ fn main() {
     };
 
     let xfi = mid_codec == MidCodec::Xhe;
+    let xfi_encoder: XfiEncoder = cli.encoder_xaac_xfi.into();
     if cli.enable_xfi_vbr && !xfi {
         eprintln!(
             "error: --enable-xfi-vbr requires an xfi profile (--profile 300xfi | 600xfi); \
@@ -401,9 +469,11 @@ fn main() {
     } else {
         opus_k
     };
-    // xfi: the mid encode is ezcd-cli (not Opus); --opus-* only selects the
-    // top-band encoder build. use_senav still governs the top-band env.
-    let use_senav = opus_mode.unwrap_or(kbps > SENAV_THRESHOLD_KBPS);
+    // xfi: the mid encode is the selected xHE encoder (not Opus); --opus-*
+    // only selects the top-band encoder build (256-287k top is 96-127k;
+    // 288k has no Opus rail), so the auto-senav threshold applies only to
+    // Opus-mid profiles. use_senav still governs the Opus top-band env.
+    let use_senav = opus_mode.unwrap_or(!xfi && kbps > SENAV_THRESHOLD_KBPS);
 
     // Topband-stereo resolution (mid encode only; the 12 kHz+ top track
     // never gets the knob):
@@ -451,7 +521,7 @@ fn main() {
             std::process::exit(1);
         }
     }
-    // xfi family: the 288k nominal switches the top band to FhG-IIS xHE
+    // xfi family: the 288k nominal switches the top band to xHE-AAC
     // (44.1 kHz native output); 256-287k keeps the Opus top band.
     let hf_codec = if mid_codec == sena_core::MidCodec::Xhe {
         sena_core::xfi_hf_codec(kbps)
@@ -462,19 +532,20 @@ fn main() {
         if xfi {
             let mid_mode = if cli.enable_xfi_vbr { "VBR" } else { "CBR" };
             let top_desc = match hf_codec {
-                sena_core::HfCodec::Xhe => format!("FhG-IIS xHE top {mid_mode}"),
+                sena_core::HfCodec::Xhe => format!("xHE top {mid_mode}"),
                 sena_core::HfCodec::Opus => format!(
                     "Opus top ({})",
                     if use_senav { "opusenc-senav" } else { "opusenc (original)" }
                 ),
             };
             eprintln!(
-                "senaenc: profile @{}  total {}k -> xHE-AAC {}k (deducted) + FhG-IIS xHE mid {}k {}@44.1kHz (600 Hz..12 kHz) + {} {}k (12 kHz+) [{}]",
+                "senaenc: profile @{}  total {}k -> xHE-AAC {}k (deducted) + xHE mid {}k {}@44.1kHz via {} (600 Hz..12 kHz) + {} {}k (12 kHz+) [{}]",
                 profile.crossover_hz(),
                 kbps,
                 xhe_k,
                 mid_k,
                 mid_mode,
+                xfi_encoder.name(),
                 top_desc,
                 xfi_hf_kbps(kbps),
                 three_track_tag(profile, mid_codec, hf_codec),
@@ -538,21 +609,41 @@ fn main() {
         std::process::exit(4);
     });
     let opusenc = opusenc.to_string_lossy().into_owned();
-    let ezcd_cli: Option<String> = if xfi {
-        let found = finder
-            .find("ezcd-cli")
-            .or_else(|| finder.find("ezcd-cli-portable"))
-            .unwrap_or_else(|| {
-                eprintln!(
-                    "error: ezcd-cli not found next to senaenc or on PATH \
-                     (tried ezcd-cli, ezcd-cli-portable)"
-                );
-                eprintln!("       the xfi mid layer (Fraunhofer IIS xHE-AAC) cannot be encoded without it.");
-                std::process::exit(4);
-            });
-        Some(found.0.to_string_lossy().into_owned())
+    let (rxaac_enc_xfi, ezcd_cli): (Option<String>, Option<String>) = if xfi {
+        match xfi_encoder {
+            XfiEncoder::RxaacEncXfi => {
+                let (p, _) = finder.find("rxaac-enc-xfi").unwrap_or_else(|| {
+                    eprintln!("error: rxaac-enc-xfi not found next to senaenc or on PATH");
+                    eprintln!(
+                        "       the xfi xHE-AAC rails cannot be encoded with the default engine."
+                    );
+                    eprintln!(
+                        "       fix: put rxaac-enc-xfi[.exe] next to senaenc[.exe] or on PATH, \
+                         or select --encoder-xaac-xfi=ezcd-cli"
+                    );
+                    std::process::exit(4);
+                });
+                (Some(p.to_string_lossy().into_owned()), None)
+            }
+            XfiEncoder::EzcdCli => {
+                let (p, _) = finder
+                    .find("ezcd-cli")
+                    .or_else(|| finder.find("ezcd-cli-portable"))
+                    .unwrap_or_else(|| {
+                        eprintln!(
+                            "error: ezcd-cli not found next to senaenc or on PATH \
+                             (tried ezcd-cli, ezcd-cli-portable)"
+                        );
+                        eprintln!(
+                            "       the xfi xHE-AAC rails cannot be encoded with --encoder-xaac-xfi=ezcd-cli."
+                        );
+                        std::process::exit(4);
+                    });
+                (None, Some(p.to_string_lossy().into_owned()))
+            }
+        }
     } else {
-        None
+        (None, None)
     };
 
     // Workdir bases: explicit --tmpdir or the default tmpfs preference,
@@ -620,9 +711,11 @@ fn main() {
         mid_codec,
         hf_codec,
         xfi_vbr: cli.enable_xfi_vbr,
+        xfi_encoder,
         topband_kbps,
         exhale: &exhale,
         opusenc: &opusenc,
+        rxaac_enc_xfi: rxaac_enc_xfi.as_deref(),
         ezcd_cli: ezcd_cli.as_deref(),
         workdir: &wd_primary,
         workdir_fallback: wd_fallback.as_deref(),

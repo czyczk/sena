@@ -1,6 +1,6 @@
 //! Minimal MP4/m4a demuxer: just enough box walking to pull the ASC (esds
 //! DecSpecificInfo), the raw AUs (mdat, stsz order) and the mdhd timescale
-//! out of an exhale / ezcd-cli output.
+//! out of an exhale / xHE encoder output.
 
 use std::path::Path;
 

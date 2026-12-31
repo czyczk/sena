@@ -389,7 +389,7 @@ mod tests {
 
 /// Streaming WAV writer over any `Write` sink (encoder stdin pipes): the
 /// header declares the unknown-length convention (RIFF/data sizes
-/// 0xFFFFFFFF, which opusenc and ezcd-cli both read until EOF) and frames
+/// 0xFFFFFFFF, which opusenc and the xHE encoders read until EOF) and frames
 /// are pushed as f32. With `clamp` set, samples are clamped to the CLOSED
 /// interval [-1, 1] and non-finite values become 0 — the Fraunhofer xHE
 /// core's finalize stage requires every f32 sample in [-1, 1] (exactly

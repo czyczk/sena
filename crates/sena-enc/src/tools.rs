@@ -1,5 +1,5 @@
 //! External toolchain probing: version checks for exhale / opusenc(-senav)
-//! / ezcd-cli, plus the SenaV tuning environment shared by every
+//! / the xHE encoders, plus the SenaV tuning environment shared by every
 //! opusenc-senav invocation.
 
 use std::path::Path;
@@ -136,8 +136,8 @@ pub fn version_ge(a: &str, b: &str) -> bool {
     true
 }
 
-/// ezcd-cli invocation: on WSL (Linux host, Windows .exe payload) file path
-/// arguments must be translated to Windows paths via wslpath.
+/// On WSL (Linux host, Windows .exe payload) file path arguments handed to
+/// an xHE encoder must be translated to Windows paths via wslpath.
 pub(crate) fn cli_path(p: &Path, windows_host: bool) -> Result<String, Error> {
     if !windows_host {
         return Ok(p.to_string_lossy().into_owned());
@@ -146,7 +146,7 @@ pub(crate) fn cli_path(p: &Path, windows_host: bool) -> Result<String, Error> {
         .arg("-w")
         .arg(p)
         .output()
-        .map_err(|e| Error::Subprocess(format!("cannot run wslpath (needed by the WSL ezcd-cli bridge): {e}")))?;
+        .map_err(|e| Error::Subprocess(format!("cannot run wslpath (needed for a Windows .exe on WSL): {e}")))?;
     if !out.status.success() {
         return Err(Error::Subprocess(format!(
             "wslpath -w {} failed",

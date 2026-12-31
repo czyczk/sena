@@ -17,16 +17,18 @@ Workspace crates:
 ## senaenc command line
 
 ```text
-senaenc [--profile 300o|600o|300xfi|600xfi] [--enable-xfi-vbr] [--opus-original|--opus-senav] [--bypass-recommendations] <bitrate_kbps> <in.wav|-> <out.sena>
+senaenc [--profile 300o|600o|300xfi|600xfi] [--encoder-xaac-xfi rxaac-enc-xfi|ezcd-cli] [--enable-xfi-vbr] [--opus-original|--opus-senav] [--bypass-recommendations] <bitrate_kbps> <in.wav|-> <out.sena>
 ```
 
 Profile names follow `<lf split Hz><mid codec>`: `300o`/`600o` = Opus mid
 (bare `300`/`600` still accepted); `300xfi`/`600xfi` = the "xfi" family:
-Fraunhofer-IIS xHE-AAC CBR 128k @ 44.1 kHz mid (via ezcd-cli), always the
+Fraunhofer-IIS compatible xHE-AAC CBR 128k @ 44.1 kHz mid, always the
 three-track layout, nominal totals 256-288k only (everything above 256k
-feeds the top band: 96k at 256k .. 128k at 288k). `--enable-xfi-vbr`
+feeds the top band: 96k at 256k .. 128k at 288k). The xHE-AAC rails use
+`--encoder-xaac-xfi`, default `rxaac-enc-xfi` (the pure-Rust port), with
+`ezcd-cli` as the alternative engine. `--enable-xfi-vbr`
 switches the xHE rails (the mid, and the 12 kHz+ top at 288k) from CBR to
-their equal-tier VBR (ezcd-cli quality 4 = 128k nominal, 44.1 kHz); it is
+their equal-tier VBR (quality 4 = 128k nominal, 44.1 kHz); it is
 encode-side rate control only — profile, ES layout and decode path are
 unchanged, and it takes no value. The LF rail (exhale) is
 identical in both families. The FhG core's finalize stage (in-band
@@ -37,9 +39,10 @@ block: senaenc streams f32 clamped to [-1, 1] (non-finite -> 0) and
 zero-pads short inputs.
 
 Encoder input delivery is per-(encoder, rail) contract, not one shared
-temp WAV: opusenc and ezcd-cli stream f32 over stdin (unknown-length WAV
-convention, nothing touches disk, memory bounded by pipe backpressure);
-the xfi mid is resampled 48k -> 44.1 kHz inline during the DSP pass.
+temp WAV: opusenc and the xHE encoder stream f32 over stdin (unknown-length
+WAV convention, nothing touches disk, memory bounded by pipe backpressure);
+the xfi 44.1 kHz rails are resampled from 48k inline during the DSP pass
+(both `rxaac-enc-xfi` and `ezcd-cli` take 44.1 kHz input here).
 exhale keeps a spooled s16 file (its WAV reader seeks) under a
 tmpfs-preferred workdir — s16 on purpose: exhale's VBR operating point
 is tuned and validated on s16 input (s24 input consistently cut its
@@ -74,12 +77,15 @@ files instead of spawning encoders (DSP regression tests).
 - Required binaries next to `senaenc.exe` or on PATH:
   - `exhale[.exe]` >= 1.2.2
   - `opusenc[.exe]` >= 1.6.1 (used for <= 192 kbit/s by default)
-  - `opusenc-senav[.exe]` (used for > 192 kbit/s by default; version output
-    contains `Opus SenaV`)
-  - `ezcd-cli[.exe]` or `ezcd-cli-portable[.exe]` (xfi profiles only;
-    provides the Fraunhofer IIS xHE-AAC encoder. Windows binary: on WSL it
-    runs through interop; file-path arguments are translated with
-    `wslpath`)
+  - `opusenc-senav[.exe]` (used for Opus-mid totals > 192 kbit/s by default;
+    xfi's Opus top uses `opusenc` unless `--opus-senav` is explicit; version
+    output contains `Opus SenaV`)
+  - `rxaac-enc-xfi[.exe]` (xfi profiles only; default xHE-AAC encoder
+    engine)
+  - `ezcd-cli[.exe]` or `ezcd-cli-portable[.exe]` (optional alternative
+    xHE-AAC encoder engine selected with `--encoder-xaac-xfi=ezcd-cli`.
+    Windows binaries: on WSL they run through interop; file-path arguments
+    are translated with `wslpath`)
 
 `exhale[.exe]` / `opusenc[.exe]` must be named with the platform extension
 (`exhale.exe` on Windows); the lookup probes the directory of
@@ -90,6 +96,7 @@ Examples:
 ```bash
 senaenc --profile 300 160 in.wav out.sena
 senaenc --profile 600 --opus-senav 192 - out.sena < in.wav
+senaenc --profile 600xfi --encoder-xaac-xfi=ezcd-cli 256 in.wav out.sena
 senaenc doctor   # check the required/optional tools without encoding
 ```
 
@@ -103,9 +110,9 @@ Codec / Codec profile) and printed by `senadec --info`.
 
 `senaenc doctor` reports each tool's location and version without
 encoding: `exhale` and `opusenc` are required (missing, not runnable, or
-older than the baseline is fatal, exit code 4), while `opusenc-senav` is
-optional (a missing or non-SenaV build only warns and disables senav mode
-and automatic selection above 192 kbit/s).
+older than the baseline is fatal, exit code 4), while `opusenc-senav`,
+`rxaac-enc-xfi` and `ezcd-cli` are optional (missing/alternative tools only
+warn; xfi profiles need the selected engine, default `rxaac-enc-xfi`).
 
 ## senadec command line
 

@@ -170,9 +170,9 @@ pub fn account3(total_kbps: u32, profile: Profile) -> Option<(u32, u32, u32)> {
 
 /// Decode-relevant identity of the mid-layer codec, carried in the ES
 /// header. The encoder recipe behind a non-Opus mid (e.g. Fraunhofer IIS
-/// xHE-AAC 128k via ezcd-cli — CBR, or the equal-tier VBR with senaenc
-/// `--enable-xfi-vbr`) is an encode-side detail and is deliberately not
-/// stored: any xHE-AAC mid decodes the same way.
+/// compatible xHE-AAC 128k via rxaac-enc-xfi or ezcd-cli — CBR, or the
+/// equal-tier VBR with senaenc `--enable-xfi-vbr`) is an encode-side detail
+/// and is deliberately not stored: any xHE-AAC mid decodes the same way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MidCodec {
     Opus,
@@ -257,9 +257,9 @@ pub const XFI_MID_KBPS: u32 = 128;
 /// 288k nominal.
 pub const XFI_MID_RATE: u32 = 44100;
 
-/// ezcd-cli xHE-AAC VBR stereo quality tiers (the encm_xheaacf DLL rate
-/// table): tier 0..6 = 24/40/64/96/128/192/256 kbit/s nominal, all at
-/// 48/44.1 kHz. The xfi VBR switch is not user-parameterized: each xHE
+/// xHE-AAC VBR stereo quality tiers (the encm_xheaacf DLL rate table,
+/// also used by rxaac-enc-xfi): tier 0..6 = 24/40/64/96/128/192/256 kbit/s
+/// nominal, all at 48/44.1 kHz. The xfi VBR switch is not user-parameterized: each xHE
 /// rail uses the tier matching its existing nominal allotment, so the mid
 /// (always 128k) and the xHE top (128k at the 288k point) both resolve to
 /// tier 4. Returns `None` for a nominal that is not a defined tier.
@@ -402,7 +402,7 @@ mod tests {
     }
     #[test]
     fn xfi_vbr_tier() {
-        // ezcd-cli stereo VBR tiers 0..6 = 24/40/64/96/128/192/256k.
+        // xHE-AAC stereo VBR tiers 0..6 = 24/40/64/96/128/192/256k.
         for (kbps, tier) in [(24, 0), (40, 1), (64, 2), (96, 3), (128, 4), (192, 5), (256, 6)] {
             assert_eq!(xfi_vbr_quality(kbps), Some(tier));
         }

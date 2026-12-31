@@ -53,6 +53,25 @@ impl std::error::Error for Error {
     }
 }
 
+/// Encoder engine for the xfi family's xHE-AAC rails (mid, and top at the
+/// 288k nominal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XfiEncoder {
+    /// Pure-Rust port of the Fraunhofer IIS xHE-AAC core (`rxaac-enc-xfi`).
+    RxaacEncXfi,
+    /// EZ CD Audio Converter CLI (`ezcd-cli` / `ezcd-cli-portable`).
+    EzcdCli,
+}
+
+impl XfiEncoder {
+    pub fn name(self) -> &'static str {
+        match self {
+            XfiEncoder::RxaacEncXfi => "rxaac-enc-xfi",
+            XfiEncoder::EzcdCli => "ezcd-cli",
+        }
+    }
+}
+
 pub struct EncoderConfig<'a> {
     pub profile: Profile,
     pub total_kbps: u32,
@@ -66,27 +85,34 @@ pub struct EncoderConfig<'a> {
     /// allocation, while shifted baseband content is served normally.
     pub three_track: bool,
     /// Mid-layer codec. `Xhe` = the "xfi" recipe (Fraunhofer IIS xHE-AAC
-    /// CBR 128k at 44.1 kHz via ezcd-cli, [`sena_core::XFI_MID_KBPS`]);
-    /// always three-track.
+    /// CBR 128k at 44.1 kHz via the selected [`XfiEncoder`],
+    /// [`sena_core::XFI_MID_KBPS`]); always three-track.
     pub mid_codec: sena_core::MidCodec,
     /// Top-band codec (three-track only): `Xhe` = Fraunhofer IIS xHE-AAC
-    /// CBR 128k at 44.1 kHz via ezcd-cli (the xfi 288k variant; the stream
-    /// then decodes natively at 44.1 kHz, and the top band is bandlimited
-    /// at the 22.05 kHz output Nyquist before the SSB shift — see
-    /// [`TopChain`]). Requires `mid_codec == Xhe`.
+    /// CBR 128k at 44.1 kHz via the selected [`XfiEncoder`] (the xfi 288k
+    /// variant; the stream then decodes natively at 44.1 kHz, and the top
+    /// band is bandlimited at the 22.05 kHz output Nyquist before the SSB
+    /// shift — see [`TopChain`]). Requires `mid_codec == Xhe`.
     pub hf_codec: sena_core::HfCodec,
     /// Encode the xHE rails with the equal-tier VBR instead of CBR
     /// ([`sena_core::xfi_vbr_quality`] of their nominal allotment — tier 4
     /// = 128k for both the mid and the 288k top). Encode-side rate control
     /// only: the profile, ES layout and decode path are unchanged.
     pub xfi_vbr: bool,
+    /// Engine used for the xfi family's xHE rails.
+    pub xfi_encoder: XfiEncoder,
     /// Value passed through to the opusenc-senav mid encode as
     /// `AUDIFF_TOPBAND_STEREO` (kbps, unmodified). None = knob off.
     pub topband_kbps: Option<u32>,
     pub exhale: &'a str,
     pub opusenc: &'a str,
-    /// ezcd-cli executable (required when `mid_codec` is `Xhe`): probed as
-    /// `ezcd-cli` then `ezcd-cli-portable` next to senaenc, then on PATH.
+    /// rxaac-enc-xfi executable (required when `mid_codec` is `Xhe` and
+    /// `xfi_encoder` is `RxaacEncXfi`): probed as `rxaac-enc-xfi` next to
+    /// senaenc, then on PATH.
+    pub rxaac_enc_xfi: Option<&'a str>,
+    /// ezcd-cli executable (required when `mid_codec` is `Xhe` and
+    /// `xfi_encoder` is `EzcdCli`): probed as `ezcd-cli` then
+    /// `ezcd-cli-portable` next to senaenc, then on PATH.
     pub ezcd_cli: Option<&'a str>,
     /// Base directory for the workdir: a unique `senaenc-<pid>-<rand>`
     /// subdir is created under it after a free-space preflight (needs the
@@ -253,7 +279,7 @@ impl RailSink {
 ///                       input shifted exhale's VBR allocation ~18% on the
 ///                       golden clip; its reader lseeks, so no pipe.)
 ///   opusenc (mid / HF): f32 pipe (unknown-length convention, read to EOF)
-///   ezcd-cli (xfi mid): f32 pipe @ 44.1 kHz, clamped to [-1, 1] + non-
+///   xHE encoder (xfi):  f32 pipe @ 44.1 kHz, clamped to [-1, 1] + non-
 ///                       finite -> 0 (the FhG finalize-stage contract),
 ///                       >= 0.4 s (one BS.1770 gating block) zero-padded
 fn rail_layout(cfg: &EncoderConfig) -> Vec<RailRole> {
@@ -1042,8 +1068,8 @@ fn hf_branch3(
 
 /// Build every encoder command (and run the cheap tool checks) up front,
 /// so a broken toolchain fails before the DSP pass. exhale runs after the
-/// pass on the spooled s24 lf.wav; the piped encoders (opusenc / ezcd-cli)
-/// are spawned at pipeline init and stream their rail over stdin.
+/// pass on the spooled s24 lf.wav; the piped encoders (opusenc / xHE
+/// encoder) are spawned at pipeline init and stream their rail over stdin.
 fn build_codec_commands(
     cfg: &EncoderConfig,
     wd: &Path,
@@ -1090,18 +1116,21 @@ fn build_codec_commands(
     let mut opus_mid = opus_cmd(cfg, mid_kbps, cfg.topband_kbps);
     if cfg.three_track {
         if xhe_mid {
-            let ezcd_path = cfg.ezcd_cli.ok_or_else(|| {
-                Error::Format("xfi profile requires ezcd-cli (next to senaenc or on PATH)".into())
-            })?;
-            let win_host = needs_windows_paths(ezcd_path);
+            let xhe_path = xhe_encoder_path(cfg, "xfi profile")?;
+            let win_host = needs_windows_paths(xhe_path);
             let mid_m4a_arg = cli_path(&mid_m4a, win_host)?;
-            let c = ezcd_cmd(
-                ezcd_path,
+            let c = xhe_cmd(
+                cfg.xfi_encoder,
+                xhe_path,
                 sena_core::XFI_MID_KBPS,
                 cfg.xfi_vbr,
                 &mid_m4a_arg,
             );
-            pipes.push((RailRole::MidXhe44, "ezcd-cli(mid)", c));
+            let label = match cfg.xfi_encoder {
+                XfiEncoder::RxaacEncXfi => "rxaac-enc-xfi(mid)",
+                XfiEncoder::EzcdCli => "ezcd-cli(mid)",
+            };
+            pipes.push((RailRole::MidXhe44, label, c));
         } else {
             opus_mid.arg("-").arg(&mid_ogg);
             pipes.push((RailRole::Mid, "opusenc(mid)", opus_mid));
@@ -1114,7 +1143,7 @@ fn build_codec_commands(
     }
     // Three-track top-band encode: Opus pipe (tiered hf nominal 96-127k;
     // the topband-stereo knob is never armed for it) or, at the xfi 288k
-    // point, the FhG-IIS 128k @44.1 kHz pipe (CBR, or equal-tier VBR under
+    // point, the xHE 128k @44.1 kHz pipe (CBR, or equal-tier VBR under
     // --enable-xfi-vbr; same invocation shape as the xfi mid).
     if cfg.three_track {
         match cfg.hf_codec {
@@ -1124,18 +1153,72 @@ fn build_codec_commands(
                 pipes.push((RailRole::Hf, "opusenc(hf)", opus_hf));
             }
             sena_core::HfCodec::Xhe => {
-                let ezcd_path = cfg.ezcd_cli.ok_or_else(|| {
-                    Error::Format("xHE top band requires ezcd-cli".into())
-                })?;
-                let win_host = needs_windows_paths(ezcd_path);
+                let xhe_path = xhe_encoder_path(cfg, "xHE top band")?;
+                let win_host = needs_windows_paths(xhe_path);
                 let hf_m4a = wd.join("hf.m4a");
                 let hf_m4a_arg = cli_path(&hf_m4a, win_host)?;
-                let c = ezcd_cmd(ezcd_path, rail_kbps, cfg.xfi_vbr, &hf_m4a_arg);
-                pipes.push((RailRole::HfXhe44, "ezcd-cli(hf)", c));
+                let c = xhe_cmd(
+                    cfg.xfi_encoder,
+                    xhe_path,
+                    rail_kbps,
+                    cfg.xfi_vbr,
+                    &hf_m4a_arg,
+                );
+                let label = match cfg.xfi_encoder {
+                    XfiEncoder::RxaacEncXfi => "rxaac-enc-xfi(hf)",
+                    XfiEncoder::EzcdCli => "ezcd-cli(hf)",
+                };
+                pipes.push((RailRole::HfXhe44, label, c));
             }
         }
     }
     Ok(pipes)
+}
+
+/// Selected xHE-AAC encoder executable, with a profile-specific error when
+/// the configured engine has no path.
+fn xhe_encoder_path<'a>(cfg: &'a EncoderConfig<'_>, what: &str) -> Result<&'a str, Error> {
+    let found = match cfg.xfi_encoder {
+        XfiEncoder::RxaacEncXfi => cfg.rxaac_enc_xfi,
+        XfiEncoder::EzcdCli => cfg.ezcd_cli,
+    };
+    found.ok_or_else(|| {
+        Error::Format(format!(
+            "{what} requires {} (next to senaenc or on PATH)",
+            cfg.xfi_encoder.name()
+        ))
+    })
+}
+
+/// Build the selected xHE-AAC encoder invocation for one rail.
+fn xhe_cmd(
+    engine: XfiEncoder,
+    path: &str,
+    kbps: u32,
+    vbr: bool,
+    out_arg: &str,
+) -> Command {
+    match engine {
+        XfiEncoder::RxaacEncXfi => rxaac_enc_xfi_cmd(path, kbps, vbr, out_arg),
+        XfiEncoder::EzcdCli => ezcd_cmd(path, kbps, vbr, out_arg),
+    }
+}
+
+/// rxaac-enc-xfi xHE-AAC invocation shared by the xfi mid and top-band
+/// encodes: streaming f32 WAV on stdin at 44.1 kHz (sena does the
+/// resampling), CBR `--cbr <kbps>` or VBR `--vbr <tier>`.
+fn rxaac_enc_xfi_cmd(path: &str, kbps: u32, vbr: bool, out_arg: &str) -> Command {
+    let mut c = Command::new(path);
+    c.arg("-").arg("-o").arg(out_arg);
+    if vbr {
+        let q = sena_core::xfi_vbr_quality(kbps)
+            .expect("xHE rail nominal is a defined VBR tier");
+        c.arg("--vbr").arg(q.to_string());
+    } else {
+        c.arg("--cbr").arg(kbps.to_string());
+    }
+    c.arg("-f");
+    c
 }
 
 /// ezcd-cli xHE-AAC invocation shared by the xfi mid and top-band encodes:
@@ -1211,7 +1294,7 @@ fn extract_streams(cfg: &EncoderConfig, wd: &Path) -> Result<Extracted, Error> {
             let rate = m4a_stream_rate(&hf_m4a)?;
             if rate != sena_core::XFI_MID_RATE {
                 return Err(Error::Format(format!(
-                    "ezcd-cli top stream rate {rate}, expected {}",
+                    "xHE top stream rate {rate}, expected {}",
                     sena_core::XFI_MID_RATE
                 )));
             }
@@ -1226,7 +1309,7 @@ fn extract_streams(cfg: &EncoderConfig, wd: &Path) -> Result<Extracted, Error> {
             let rate = m4a_stream_rate(&mid_m4a)?;
             if rate != sena_core::XFI_MID_RATE {
                 return Err(Error::Format(format!(
-                    "ezcd-cli mid stream rate {rate}, expected {}",
+                    "xHE mid stream rate {rate}, expected {}",
                     sena_core::XFI_MID_RATE
                 )));
             }
@@ -1619,9 +1702,11 @@ mod tests {
             mid_codec: sena_core::MidCodec::Opus,
             hf_codec: sena_core::HfCodec::Opus,
             xfi_vbr: false,
+            xfi_encoder: XfiEncoder::RxaacEncXfi,
             topband_kbps: None,
             exhale: "/nonexistent/exhale",
             opusenc: "/nonexistent/opusenc",
+            rxaac_enc_xfi: None,
             ezcd_cli: None,
             workdir: wd,
             workdir_fallback: None,
@@ -1850,9 +1935,11 @@ mod tests {
             mid_codec: sena_core::MidCodec::Xhe,
             hf_codec: sena_core::HfCodec::Xhe,
             xfi_vbr: false,
+            xfi_encoder: XfiEncoder::RxaacEncXfi,
             topband_kbps: None,
             exhale: "/nonexistent/exhale",
             opusenc: "/nonexistent/opusenc",
+            rxaac_enc_xfi: None,
             ezcd_cli: None,
             workdir: &wd,
             workdir_fallback: None,
@@ -1911,6 +1998,27 @@ mod tests {
             args(ezcd_cmd("ezcd-cli", 128, true, "mid.m4a")),
             "encode --encoder xhe-aac-fhg-iis --mode vbr --quality 4 \
              --sample-rate 44100 --resample off -o mid.m4a -"
+        );
+    }
+
+    /// The rxaac-enc-xfi invocation: stdin WAV (sena already resampled to
+    /// 44.1 kHz), file output, `-f` for a reused workdir path; VBR tier 4
+    /// matches the xfi 128k nominal.
+    #[test]
+    fn rxaac_enc_xfi_cmd_rate_modes() {
+        let args = |c: Command| -> String {
+            c.get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(
+            args(rxaac_enc_xfi_cmd("rxaac-enc-xfi", 128, false, "mid.m4a")),
+            "- -o mid.m4a --cbr 128 -f"
+        );
+        assert_eq!(
+            args(rxaac_enc_xfi_cmd("rxaac-enc-xfi", 128, true, "mid.m4a")),
+            "- -o mid.m4a --vbr 4 -f"
         );
     }
 }
