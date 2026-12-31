@@ -97,7 +97,7 @@ pub struct SenaDecInfo {
     /// an xHE mid is an encode-side detail and not exposed).
     pub mid_codec: u32,
     /// Top-band codec: 0 = Opus, 1 = xHE-AAC (three-track only; the xfi
-    /// 288k variant, whose output runs at 44.1 kHz). ABI 3 field; hosts
+    /// 320k variant, whose output runs at 44.1 kHz). ABI 3 field; hosts
     /// compiled against ABI 1/2 headers must be rebuilt (struct size
     /// changed).
     pub hf_codec: u32,

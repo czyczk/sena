@@ -44,12 +44,12 @@ struct Cli {
     /// Encoding profile: <LF split Hz><mid codec>. 300o/600o = Opus mid
     /// (bare 300/600 still accepted); 300xfi/600xfi = Fraunhofer-IIS
     /// compatible xHE-AAC 128k @ 44.1 kHz mid (always three-track;
-    /// totals 256-288k only, extras feed the top band 96k->128k; CBR
-    /// unless --enable-xfi-vbr).
+    /// totals 288-320k only, extras feed the top band 96k->128k; VBR by
+    /// default, CBR with --enable-xfi-cbr).
     #[arg(long, default_value = "600o", value_parser = parse_profile, value_name = "PROFILE")]
     profile: (Profile, MidCodec),
 
-    /// xHE-AAC encoder engine for xfi profiles (mid, and top at 288k).
+    /// xHE-AAC encoder engine for xfi profiles (mid, and top at 320k).
     /// rxaac-enc-xfi (default) needs rxaac-enc-xfi[.exe]; ezcd-cli needs
     /// ezcd-cli[.exe] or ezcd-cli-portable[.exe], next to senaenc or on PATH.
     #[arg(long, value_enum, default_value = "rxaac-enc-xfi", value_name = "ENGINE")]
@@ -75,13 +75,13 @@ struct Cli {
     #[arg(long, value_parser = parse_tilt, value_name = "0-100")]
     hf_tilt: Option<f64>,
 
-    /// Enable xHE-AAC VBR on the xfi family's xHE rails (the mid, and the
-    /// 12 kHz+ top at 288k): the equal-tier VBR (quality 4 = 128k nominal)
-    /// replaces CBR 128k. Encode-side rate control only — profile,
-    /// bitstream layout and decode path are unchanged. Requires an xfi
-    /// profile; takes no value.
+    /// Force xHE-AAC CBR on the xfi family's xHE rails (the mid, and the
+    /// 12 kHz+ top at 320k). Default is the equal-tier VBR (quality 4 = 128k
+    /// nominal). Encode-side rate control only — profile, bitstream layout
+    /// and decode path are unchanged. Requires an xfi profile; takes no
+    /// value.
     #[arg(long)]
-    enable_xfi_vbr: bool,
+    enable_xfi_cbr: bool,
 
     /// Parent dir for the spool workdir (e.g. a RAM disk like Z:\);
     /// falls back to the system temp dir when missing or full. Workdirs
@@ -423,9 +423,9 @@ fn main() {
 
     let xfi = mid_codec == MidCodec::Xhe;
     let xfi_encoder: XfiEncoder = cli.encoder_xaac_xfi.into();
-    if cli.enable_xfi_vbr && !xfi {
+    if cli.enable_xfi_cbr && !xfi {
         eprintln!(
-            "error: --enable-xfi-vbr requires an xfi profile (--profile 300xfi | 600xfi); \
+            "error: --enable-xfi-cbr requires an xfi profile (--profile 300xfi | 600xfi); \
              the Opus-mid families have no xHE rails"
         );
         std::process::exit(2);
@@ -470,8 +470,8 @@ fn main() {
         opus_k
     };
     // xfi: the mid encode is the selected xHE encoder (not Opus); --opus-*
-    // only selects the top-band encoder build (256-287k top is 96-127k;
-    // 288k has no Opus rail), so the auto-senav threshold applies only to
+    // only selects the top-band encoder build (288-319k top is 96-127k;
+    // 320k has no Opus rail), so the auto-senav threshold applies only to
     // Opus-mid profiles. use_senav still governs the Opus top-band env.
     let use_senav = opus_mode.unwrap_or(!xfi && kbps > SENAV_THRESHOLD_KBPS);
 
@@ -521,8 +521,8 @@ fn main() {
             std::process::exit(1);
         }
     }
-    // xfi family: the 288k nominal switches the top band to xHE-AAC
-    // (44.1 kHz native output); 256-287k keeps the Opus top band.
+    // xfi family: the 320k nominal switches the top band to xHE-AAC
+    // (44.1 kHz native output); 288-319k keeps the Opus top band.
     let hf_codec = if mid_codec == sena_core::MidCodec::Xhe {
         sena_core::xfi_hf_codec(kbps)
     } else {
@@ -530,7 +530,7 @@ fn main() {
     };
     if three_track {
         if xfi {
-            let mid_mode = if cli.enable_xfi_vbr { "VBR" } else { "CBR" };
+            let mid_mode = if cli.enable_xfi_cbr { "CBR" } else { "VBR" };
             let top_desc = match hf_codec {
                 sena_core::HfCodec::Xhe => format!("xHE top {mid_mode}"),
                 sena_core::HfCodec::Opus => format!(
@@ -710,7 +710,7 @@ fn main() {
         three_track,
         mid_codec,
         hf_codec,
-        xfi_vbr: cli.enable_xfi_vbr,
+        xfi_vbr: !cli.enable_xfi_cbr,
         xfi_encoder,
         topband_kbps,
         exhale: &exhale,

@@ -101,7 +101,7 @@ struct State {
     /// second UsacDecoder inline in State overflowed the foobar2000 decode
     /// thread's stack (see decode_fits_small_host_stack).
     mx: Option<Box<MxLane>>,
-    /// xHE top band (v4, 44.1 kHz, xfi 288k): the same lane machinery as
+    /// xHE top band (v4, 44.1 kHz, xfi 320k): the same lane machinery as
     /// `mx` with an identity resampler; the 12 kHz SSB shift-back happens
     /// at production. None for an Opus (or absent) top band.
     tx: Option<Box<MxLane>>,
@@ -402,7 +402,7 @@ impl EsDecoder {
     }
 
     /// Decoded output rate of this stream (44.1 kHz when every band is
-    /// xHE-AAC at 44.1 kHz — the xfi 288k variant; 48 kHz otherwise).
+    /// xHE-AAC at 44.1 kHz — the xfi 320k variant; 48 kHz otherwise).
     fn out_rate(&self) -> u32 {
         self.params.init.output_rate()
     }

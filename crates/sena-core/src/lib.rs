@@ -170,9 +170,10 @@ pub fn account3(total_kbps: u32, profile: Profile) -> Option<(u32, u32, u32)> {
 
 /// Decode-relevant identity of the mid-layer codec, carried in the ES
 /// header. The encoder recipe behind a non-Opus mid (e.g. Fraunhofer IIS
-/// compatible xHE-AAC 128k via rxaac-enc-xfi or ezcd-cli — CBR, or the
-/// equal-tier VBR with senaenc `--enable-xfi-vbr`) is an encode-side detail
-/// and is deliberately not stored: any xHE-AAC mid decodes the same way.
+/// compatible xHE-AAC 128k via rxaac-enc-xfi or ezcd-cli — equal-tier VBR
+/// by default, or CBR with senaenc `--enable-xfi-cbr`) is an encode-side
+/// detail and is deliberately not stored: any xHE-AAC mid decodes the same
+/// way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MidCodec {
     Opus,
@@ -238,30 +239,31 @@ impl HfCodec {
 }
 
 /// The "xfi" recipe family: exhale LF (unchanged) + mid Fraunhofer-IIS
-/// xHE-AAC CBR 128 kbit/s at 44.1 kHz + top band (shifted, 12 kHz split).
-/// The top band is Opus at 96-127k for nominal totals 256-287k; at 288k it
-/// switches to Fraunhofer-IIS xHE-AAC CBR 128k at 44.1 kHz and the whole
+/// xHE-AAC 128 kbit/s at 44.1 kHz + top band (shifted, 12 kHz split).
+/// The top band is Opus at 96-127k for nominal totals 288-319k; at 320k it
+/// switches to Fraunhofer-IIS xHE-AAC 128k at 44.1 kHz and the whole
 /// stream's output rate becomes 44.1 kHz (no lane exceeds that rate, so no
-/// upsampling). The encoder's VBR switch (senaenc `--enable-xfi-vbr`)
-/// replaces CBR on the xHE rails with the equal-tier VBR
-/// ([`xfi_vbr_quality`]) — an encode-side rate-control choice with no
-/// profile or bitstream identity change. Always three-track; nominal
-/// totals are continuous, with everything above the minimum feeding the
-/// top band (the LF deduction is independent of the hf allotment; any
-/// slack stays unallocated).
-pub const XFI_MIN_TOTAL_KBPS: u32 = 256;
-pub const XFI_MAX_TOTAL_KBPS: u32 = 288;
+/// upsampling). Nominal totals are the old 256-288k labels +32k (new
+/// 288/320 map to the old actual LF/mid/top parameters unchanged). The xHE
+/// rails use the equal-tier VBR by default
+/// ([`xfi_vbr_quality`]); senaenc `--enable-xfi-cbr` selects CBR instead —
+/// an encode-side rate-control choice with no profile or bitstream identity
+/// change. Always three-track; nominal totals are continuous, with
+/// everything above the minimum feeding the top band (the LF deduction is
+/// independent of the hf allotment; any slack stays unallocated).
+pub const XFI_MIN_TOTAL_KBPS: u32 = 288;
+pub const XFI_MAX_TOTAL_KBPS: u32 = 320;
 pub const XFI_MID_KBPS: u32 = 128;
 /// Stream rate of the xHE-AAC mid layer (encoder-enforced), and of
 /// the xHE-AAC top band (and therefore of the whole decoded output) at the
-/// 288k nominal.
+/// 320k nominal.
 pub const XFI_MID_RATE: u32 = 44100;
 
 /// xHE-AAC VBR stereo quality tiers (the encm_xheaacf DLL rate table,
 /// also used by rxaac-enc-xfi): tier 0..6 = 24/40/64/96/128/192/256 kbit/s
-/// nominal, all at 48/44.1 kHz. The xfi VBR switch is not user-parameterized: each xHE
+/// nominal, all at 48/44.1 kHz. The xfi VBR tier is not user-parameterized: each xHE
 /// rail uses the tier matching its existing nominal allotment, so the mid
-/// (always 128k) and the xHE top (128k at the 288k point) both resolve to
+/// (always 128k) and the xHE top (128k at the 320k point) both resolve to
 /// tier 4. Returns `None` for a nominal that is not a defined tier.
 pub fn xfi_vbr_quality(nominal_kbps: u32) -> Option<u32> {
     const TIERS_KBPS: [u32; 7] = [24, 40, 64, 96, 128, 192, 256];
@@ -271,7 +273,7 @@ pub fn xfi_vbr_quality(nominal_kbps: u32) -> Option<u32> {
         .map(|i| i as u32)
 }
 
-/// xfi-family top-band codec selection: FhG-IIS xHE-AAC at the 288k
+/// xfi-family top-band codec selection: FhG-IIS xHE-AAC at the 320k
 /// nominal (where the hf allotment reaches 128k), Opus below it.
 pub fn xfi_hf_codec(total_kbps: u32) -> HfCodec {
     if total_kbps >= XFI_MAX_TOTAL_KBPS {
@@ -297,8 +299,8 @@ pub const XFI_MID_RESAMPLE_PASS_HZ: f64 = 13_000.0;
 /// passes the top branch at this frequency before the SSB shift.
 pub const XFI_TOP_BANDLIMIT_HZ: f64 = XFI_MID_RATE as f64 / 2.0;
 
-/// Nominal top-band rate for the xfi family: 96k at the 256k minimum,
-/// +1k per +1k total, capped at 128k (reached at 288k).
+/// Nominal top-band rate for the xfi family: 96k at the 288k minimum,
+/// +1k per +1k total, capped at 128k (reached at 320k).
 pub fn xfi_hf_kbps(total_kbps: u32) -> u32 {
     96 + (total_kbps.clamp(XFI_MIN_TOTAL_KBPS, XFI_MAX_TOTAL_KBPS) - XFI_MIN_TOTAL_KBPS)
 }
@@ -318,7 +320,7 @@ pub fn profile_tag(profile: Profile, mid: MidCodec) -> String {
 }
 
 /// `SENA_PROFILE` tag value for the three-track layout ("600o@12000",
-/// "600x@12000"; a trailing xHE top-band letter marks the xfi 288k
+/// "600x@12000"; a trailing xHE top-band letter marks the xfi 320k
 /// variant: "600x@12000x").
 pub fn three_track_tag(profile: Profile, mid: MidCodec, hf: HfCodec) -> String {
     format!(
@@ -390,15 +392,16 @@ mod tests {
     }
     #[test]
     fn accounting3_xfi() {
-        // continuous [256, 288]: mid fixed 128, hf 96 -> 128, lf deduct off
-        // the hf allotment
-        assert_eq!(account3_xfi(256, Profile::At600), Some((32, 128, 96)));
-        assert_eq!(account3_xfi(256, Profile::At300), Some((24, 128, 96)));
-        assert_eq!(account3_xfi(272, Profile::At600), Some((32, 128, 112)));
-        assert_eq!(account3_xfi(288, Profile::At600), Some((32, 128, 128)));
-        assert_eq!(account3_xfi(288, Profile::At300), Some((24, 128, 128)));
-        assert_eq!(account3_xfi(255, Profile::At600), None);
-        assert_eq!(account3_xfi(289, Profile::At600), None);
+        // continuous nominal [288, 320]: mid fixed 128, hf 96 -> 128, lf
+        // deduct off the hf allotment. 288/320 map to the old 256/288
+        // actual budget (only the nominal total label shifted by 32k).
+        assert_eq!(account3_xfi(288, Profile::At600), Some((32, 128, 96)));
+        assert_eq!(account3_xfi(288, Profile::At300), Some((24, 128, 96)));
+        assert_eq!(account3_xfi(304, Profile::At600), Some((32, 128, 112)));
+        assert_eq!(account3_xfi(320, Profile::At600), Some((32, 128, 128)));
+        assert_eq!(account3_xfi(320, Profile::At300), Some((24, 128, 128)));
+        assert_eq!(account3_xfi(287, Profile::At600), None);
+        assert_eq!(account3_xfi(321, Profile::At600), None);
     }
     #[test]
     fn xfi_vbr_tier() {
@@ -407,7 +410,7 @@ mod tests {
             assert_eq!(xfi_vbr_quality(kbps), Some(tier));
         }
         // Both xHE rails sit at the 128k tier: the mid always, the top at
-        // the 288k point where it switches to xHE.
+        // the 320k point where it switches to xHE.
         assert_eq!(xfi_vbr_quality(XFI_MID_KBPS), Some(4));
         assert_eq!(xfi_vbr_quality(xfi_hf_kbps(XFI_MAX_TOTAL_KBPS)), Some(4));
         assert_eq!(xfi_vbr_quality(0), None);

@@ -17,19 +17,21 @@ Workspace crates:
 ## senaenc command line
 
 ```text
-senaenc [--profile 300o|600o|300xfi|600xfi] [--encoder-xaac-xfi rxaac-enc-xfi|ezcd-cli] [--enable-xfi-vbr] [--opus-original|--opus-senav] [--bypass-recommendations] <bitrate_kbps> <in.wav|-> <out.sena>
+senaenc [--profile 300o|600o|300xfi|600xfi] [--encoder-xaac-xfi rxaac-enc-xfi|ezcd-cli] [--enable-xfi-cbr] [--opus-original|--opus-senav] [--bypass-recommendations] <bitrate_kbps> <in.wav|-> <out.sena>
 ```
 
 Profile names follow `<lf split Hz><mid codec>`: `300o`/`600o` = Opus mid
 (bare `300`/`600` still accepted); `300xfi`/`600xfi` = the "xfi" family:
-Fraunhofer-IIS compatible xHE-AAC CBR 128k @ 44.1 kHz mid, always the
-three-track layout, nominal totals 256-288k only (everything above 256k
-feeds the top band: 96k at 256k .. 128k at 288k). The xHE-AAC rails use
-`--encoder-xaac-xfi`, default `rxaac-enc-xfi` (the pure-Rust port), with
-`ezcd-cli` as the alternative engine. `--enable-xfi-vbr`
-switches the xHE rails (the mid, and the 12 kHz+ top at 288k) from CBR to
-their equal-tier VBR (quality 4 = 128k nominal, 44.1 kHz); it is
-encode-side rate control only — profile, ES layout and decode path are
+Fraunhofer-IIS compatible xHE-AAC 128k @ 44.1 kHz mid, always the
+three-track layout, nominal totals 288-320k only (everything above 288k
+feeds the top band: 96k at 288k .. 128k at 320k; these nominal labels are
+the old 256/288k labels +32k, so 288/320 map to the same actual LF/mid/top
+parameters as the old 256/288 labels). The xHE-AAC rails
+use `--encoder-xaac-xfi`, default `rxaac-enc-xfi` (the pure-Rust port),
+with `ezcd-cli` as the alternative engine. The xHE rails (the mid, and the
+12 kHz+ top at 320k) use the equal-tier VBR by default (quality 4 = 128k
+nominal, 44.1 kHz); `--enable-xfi-cbr` selects CBR instead — it is
+encode-side rate control only, profile, ES layout and decode path are
 unchanged, and it takes no value. The LF rail (exhale) is
 identical in both families. The FhG core's finalize stage (in-band
 loudness/peak metadata) requires every f32 sample in the closed interval
@@ -96,7 +98,7 @@ Examples:
 ```bash
 senaenc --profile 300 160 in.wav out.sena
 senaenc --profile 600 --opus-senav 192 - out.sena < in.wav
-senaenc --profile 600xfi --encoder-xaac-xfi=ezcd-cli 256 in.wav out.sena
+senaenc --profile 600xfi --encoder-xaac-xfi=ezcd-cli 288 in.wav out.sena
 senaenc doctor   # check the required/optional tools without encoding
 ```
 
@@ -146,7 +148,7 @@ For the 600 Hz profile:
 For an xfi (Fraunhofer-IIS mid) three-track preset:
 
 ```text
---profile 600xfi 256 - %d
+--profile 600xfi 288 - %d
 ```
 
 

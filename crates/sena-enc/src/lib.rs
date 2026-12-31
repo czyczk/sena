@@ -54,7 +54,7 @@ impl std::error::Error for Error {
 }
 
 /// Encoder engine for the xfi family's xHE-AAC rails (mid, and top at the
-/// 288k nominal).
+/// 320k nominal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XfiEncoder {
     /// Pure-Rust port of the Fraunhofer IIS xHE-AAC core (`rxaac-enc-xfi`).
@@ -85,19 +85,20 @@ pub struct EncoderConfig<'a> {
     /// allocation, while shifted baseband content is served normally.
     pub three_track: bool,
     /// Mid-layer codec. `Xhe` = the "xfi" recipe (Fraunhofer IIS xHE-AAC
-    /// CBR 128k at 44.1 kHz via the selected [`XfiEncoder`],
+    /// 128k at 44.1 kHz via the selected [`XfiEncoder`],
     /// [`sena_core::XFI_MID_KBPS`]); always three-track.
     pub mid_codec: sena_core::MidCodec,
     /// Top-band codec (three-track only): `Xhe` = Fraunhofer IIS xHE-AAC
-    /// CBR 128k at 44.1 kHz via the selected [`XfiEncoder`] (the xfi 288k
+    /// 128k at 44.1 kHz via the selected [`XfiEncoder`] (the xfi 320k
     /// variant; the stream then decodes natively at 44.1 kHz, and the top
     /// band is bandlimited at the 22.05 kHz output Nyquist before the SSB
     /// shift — see [`TopChain`]). Requires `mid_codec == Xhe`.
     pub hf_codec: sena_core::HfCodec,
-    /// Encode the xHE rails with the equal-tier VBR instead of CBR
-    /// ([`sena_core::xfi_vbr_quality`] of their nominal allotment — tier 4
-    /// = 128k for both the mid and the 288k top). Encode-side rate control
-    /// only: the profile, ES layout and decode path are unchanged.
+    /// Encode the xHE rails with the equal-tier VBR (default) instead of
+    /// CBR ([`sena_core::xfi_vbr_quality`] of their nominal allotment —
+    /// tier 4 = 128k for both the mid and the 320k top; false = CBR via
+    /// senaenc `--enable-xfi-cbr`). Encode-side rate control only: the
+    /// profile, ES layout and decode path are unchanged.
     pub xfi_vbr: bool,
     /// Engine used for the xfi family's xHE rails.
     pub xfi_encoder: XfiEncoder,
@@ -1100,7 +1101,7 @@ fn build_codec_commands(
     let (mid_kbps, rail_kbps) = if cfg.three_track {
         if xhe_mid {
             let (_, mid, hf) = sena_core::account3_xfi(cfg.total_kbps, cfg.profile)
-                .ok_or_else(|| Error::Format("total bitrate outside the xfi 256-288k range".into()))?;
+                .ok_or_else(|| Error::Format("total bitrate outside the xfi 288-320k range".into()))?;
             (mid, hf)
         } else {
             let (_, mid, hf) = sena_core::account3(cfg.total_kbps, cfg.profile)
@@ -1142,9 +1143,9 @@ fn build_codec_commands(
         pipes.push((RailRole::Hf, "opusenc(mid)", opus_mid));
     }
     // Three-track top-band encode: Opus pipe (tiered hf nominal 96-127k;
-    // the topband-stereo knob is never armed for it) or, at the xfi 288k
-    // point, the xHE 128k @44.1 kHz pipe (CBR, or equal-tier VBR under
-    // --enable-xfi-vbr; same invocation shape as the xfi mid).
+    // the topband-stereo knob is never armed for it) or, at the xfi 320k
+    // point, the xHE 128k @44.1 kHz pipe (equal-tier VBR by default, or
+    // CBR under --enable-xfi-cbr; same invocation shape as the xfi mid).
     if cfg.three_track {
         match cfg.hf_codec {
             sena_core::HfCodec::Opus => {
@@ -1929,12 +1930,12 @@ mod tests {
         std::fs::create_dir_all(&wd).unwrap();
         let cfg = EncoderConfig {
             profile: Profile::At600,
-            total_kbps: 288,
+            total_kbps: 320,
             use_senav: false,
             three_track: true,
             mid_codec: sena_core::MidCodec::Xhe,
             hf_codec: sena_core::HfCodec::Xhe,
-            xfi_vbr: false,
+            xfi_vbr: true,
             xfi_encoder: XfiEncoder::RxaacEncXfi,
             topband_kbps: None,
             exhale: "/nonexistent/exhale",

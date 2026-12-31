@@ -295,7 +295,7 @@ fn xhe_mid_seek_residual_divergence() {
     }
 }
 
-/// xHE top band (v4, the xfi 288k nominal): the 44.1 kHz-output stream
+/// xHE top band (v4, the xfi 320k nominal): the 44.1 kHz-output stream
 /// must decode identically between the batch and streaming pipelines
 /// (the golden gate), on both LF rates (the 441/160 and 441/320
 /// resample grids).

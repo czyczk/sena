@@ -15,7 +15,7 @@ pub const SENA_CODEC_ID: &str = "A_MS/ACM";
 /// Display/codec name of the format: `Sena xAAC-Opus@<lf crossover>` for the
 /// two-layer layout, `Sena xAAC-Opus@<lf crossover>-Opus@12000` when the
 /// top-band layer (three-layer layout) rides along; xHE-AAC mid/top layers
-/// read `xAAC` ("Sena xAAC-xAAC@600-xAAC@12000" for the all-FhG 288k
+/// read `xAAC` ("Sena xAAC-xAAC@600-xAAC@12000" for the all-FhG 320k
 /// variant).
 pub fn codec_name(
     profile: crate::Profile,
@@ -42,7 +42,7 @@ pub fn codec_name(
 pub const ES_MAGIC: [u8; 4] = *b"SEN2";
 /// Current ES version: v4 adds the hf-codec byte to SENA-INIT and the
 /// counted-AU top-band block section used by an xHE-AAC top band (the xfi
-/// 288k variant, whose decoded output rate is 44.1 kHz). v3 added the
+/// 320k variant, whose decoded output rate is 44.1 kHz). v3 added the
 /// mid-codec byte + counted-AU mid section. v2/v3 files (Opus mid/top
 /// implied) remain decodable.
 pub const ES_VERSION: u16 = 4;
@@ -126,7 +126,7 @@ pub struct Init {
 
 impl Init {
     /// Decoded output rate of this stream: 44.1 kHz when every band is
-    /// xHE-AAC at 44.1 kHz (the xfi 288k variant — no lane exceeds that
+    /// xHE-AAC at 44.1 kHz (the xfi 320k variant — no lane exceeds that
     /// rate, so no upsampling), 48 kHz otherwise.
     pub fn output_rate(&self) -> u32 {
         if self.mid_codec == crate::MidCodec::Xhe
